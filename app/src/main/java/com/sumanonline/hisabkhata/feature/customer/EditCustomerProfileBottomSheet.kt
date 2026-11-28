@@ -1,11 +1,11 @@
 package com.sumanonline.hisabkhata.feature.customer
 
+import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.ImageDecoder
 import android.net.Uri
 import android.os.Build
 import android.provider.MediaStore
-import android.util.Base64
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -42,12 +42,13 @@ import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
@@ -74,9 +75,10 @@ import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.sumanonline.hisabkhata.core.common.Constants
+import com.sumanonline.hisabkhata.core.common.ImageUtils
 import com.sumanonline.hisabkhata.core.database.entity.CustomerEntity
 import com.sumanonline.hisabkhata.core.designsystem.BorderLight
-import com.sumanonline.hisabkhata.core.designsystem.BrandBlue
 import com.sumanonline.hisabkhata.core.designsystem.BrandBlueLight
 import com.sumanonline.hisabkhata.core.designsystem.GiveRed
 import com.sumanonline.hisabkhata.core.designsystem.SurfaceWhite
@@ -84,14 +86,52 @@ import com.sumanonline.hisabkhata.core.designsystem.TextPrimary
 import com.sumanonline.hisabkhata.core.designsystem.TextSecondary
 import com.sumanonline.hisabkhata.core.designsystem.TextTertiary
 import com.sumanonline.hisabkhata.core.designsystem.components.CustomerAvatar
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
-import java.io.ByteArrayOutputStream
+import kotlinx.coroutines.withContext
+import java.io.File
+import java.io.FileOutputStream
+
+private suspend fun saveUriToLocalEditPhotoFile(context: Context, uri: Uri): File? = withContext(Dispatchers.IO) {
+    try {
+        val bitmap = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            ImageDecoder.decodeBitmap(ImageDecoder.createSource(context.contentResolver, uri))
+        } else {
+            @Suppress("DEPRECATION")
+            MediaStore.Images.Media.getBitmap(context.contentResolver, uri)
+        }
+        val width = bitmap.width
+        val height = bitmap.height
+        val targetSize = 512
+        val scaled = if (width > targetSize || height > targetSize) {
+            val scale = targetSize.toFloat() / maxOf(width, height)
+            Bitmap.createScaledBitmap(
+                bitmap,
+                (width * scale).toInt().coerceAtLeast(1),
+                (height * scale).toInt().coerceAtLeast(1),
+                true
+            )
+        } else {
+            bitmap
+        }
+        val dir = File(context.cacheDir, "pending_customer_photos")
+        if (!dir.exists()) dir.mkdirs()
+        val outFile = File(dir, "cust_edit_${System.currentTimeMillis()}.jpg")
+        FileOutputStream(outFile).use { fos ->
+            scaled.compress(Bitmap.CompressFormat.JPEG, 85, fos)
+        }
+        outFile
+    } catch (_: Exception) {
+        null
+    }
+}
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun EditCustomerProfileBottomSheet(
     customer: CustomerEntity,
     onDismiss: () -> Unit,
+    onUploadPhoto: (suspend (ByteArray, String) -> String?)? = null,
     onSave: (CustomerEntity) -> Unit
 ) {
     val context = LocalContext.current
@@ -111,7 +151,15 @@ fun EditCustomerProfileBottomSheet(
     }
     var email by remember(customer) { mutableStateOf(customer.email) }
     var gst by remember(customer) { mutableStateOf(customer.gst ?: "") }
-    var photoUrl by remember(customer) { mutableStateOf(customer.photoURL) }
+    var photoUrl by remember(customer) {
+        mutableStateOf(
+            customer.photoURL?.takeIf {
+                it.startsWith("http://", ignoreCase = true) || it.startsWith("https://", ignoreCase = true)
+            }?.takeUnless { it == Constants.DEFAULT_CUSTOMER_PHOTO_URL }
+        )
+    }
+    var localPhotoFile by remember(customer) { mutableStateOf<File?>(null) }
+    var isUploadingAndSaving by remember { mutableStateOf(false) }
 
     var showPhotoOptionsDialog by remember { mutableStateOf(false) }
     var showPasteUrlDialog by remember { mutableStateOf(false) }
@@ -121,29 +169,16 @@ fun EditCustomerProfileBottomSheet(
         contract = ActivityResultContracts.GetContent()
     ) { uri: Uri? ->
         if (uri != null) {
-            try {
-                val bitmap = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-                    ImageDecoder.decodeBitmap(ImageDecoder.createSource(context.contentResolver, uri))
+            coroutineScope.launch {
+                val savedFile = saveUriToLocalEditPhotoFile(context, uri)
+                if (savedFile != null) {
+                    localPhotoFile?.delete()
+                    localPhotoFile = savedFile
+                    photoUrl = null
+                    Toast.makeText(context, "Photo saved locally. It will upload when you save.", Toast.LENGTH_SHORT).show()
                 } else {
-                    @Suppress("DEPRECATION")
-                    MediaStore.Images.Media.getBitmap(context.contentResolver, uri)
+                    Toast.makeText(context, "Could not read selected image", Toast.LENGTH_SHORT).show()
                 }
-                val width = bitmap.width
-                val height = bitmap.height
-                val targetSize = 256
-                val scaled = if (width > targetSize || height > targetSize) {
-                    val scale = targetSize.toFloat() / maxOf(width, height)
-                    Bitmap.createScaledBitmap(bitmap, (width * scale).toInt().coerceAtLeast(1), (height * scale).toInt().coerceAtLeast(1), true)
-                } else {
-                    bitmap
-                }
-                val baos = ByteArrayOutputStream()
-                scaled.compress(Bitmap.CompressFormat.JPEG, 85, baos)
-                val base64 = Base64.encodeToString(baos.toByteArray(), Base64.NO_WRAP)
-                photoUrl = "data:image/jpeg;base64,$base64"
-                Toast.makeText(context, "Photo selected", Toast.LENGTH_SHORT).show()
-            } catch (_: Exception) {
-                photoUrl = uri.toString()
             }
         }
     }
@@ -257,7 +292,7 @@ fun EditCustomerProfileBottomSheet(
                 ) {
                     CustomerAvatar(
                         name = name.ifBlank { "Customer" },
-                        photoUrl = photoUrl,
+                        photoUrl = localPhotoFile?.absolutePath ?: photoUrl,
                         size = 86.dp,
                         fontSize = 32.sp
                     )
@@ -514,11 +549,14 @@ fun EditCustomerProfileBottomSheet(
 
                     OutlinedButton(
                         onClick = {
-                            coroutineScope.launch {
-                                sheetState.hide()
-                                onDismiss()
+                            if (!isUploadingAndSaving) {
+                                coroutineScope.launch {
+                                    sheetState.hide()
+                                    onDismiss()
+                                }
                             }
                         },
+                        enabled = !isUploadingAndSaving,
                         modifier = Modifier
                             .weight(1f)
                             .height(50.dp),
@@ -536,6 +574,7 @@ fun EditCustomerProfileBottomSheet(
 
                     Button(
                         onClick = {
+                            if (isUploadingAndSaving) return@Button
                             if (name.isBlank()) {
                                 Toast.makeText(context, "Customer name is required", Toast.LENGTH_SHORT).show()
                                 return@Button
@@ -545,20 +584,53 @@ fun EditCustomerProfileBottomSheet(
                             } else {
                                 phone
                             }
-                            val updated = customer.copy(
-                                name = name.trim(),
-                                phone = formattedPhone.trim(),
-                                email = email.trim(),
-                                gst = gst.trim().ifBlank { null },
-                                photoURL = photoUrl?.trim()?.ifBlank { null }
-                            )
-                            onSave(updated)
-                            Toast.makeText(context, "Profile updated successfully", Toast.LENGTH_SHORT).show()
                             coroutineScope.launch {
+                                isUploadingAndSaving = true
+                                val pendingFile = localPhotoFile
+                                val resolvedPhotoUrl: String? = if (pendingFile != null && pendingFile.exists()) {
+                                    val bytes = withContext(Dispatchers.IO) {
+                                        try {
+                                            pendingFile.readBytes()
+                                        } catch (_: Exception) {
+                                            null
+                                        }
+                                    }
+                                    val uploaded = if (bytes != null && onUploadPhoto != null) {
+                                        onUploadPhoto(bytes, "jpg")
+                                    } else {
+                                        null
+                                    }
+                                    if (uploaded.isNullOrBlank()) {
+                                        isUploadingAndSaving = false
+                                        Toast.makeText(
+                                            context,
+                                            "Failed to upload profile photo. Check connection and try again.",
+                                            Toast.LENGTH_LONG
+                                        ).show()
+                                        return@launch
+                                    }
+                                    pendingFile.delete()
+                                    localPhotoFile = null
+                                    uploaded
+                                } else {
+                                    ImageUtils.resolveCustomerPhotoUrlOrDefault(photoUrl)
+                                }
+
+                                val updated = customer.copy(
+                                    name = name.trim(),
+                                    phone = formattedPhone.trim(),
+                                    email = email.trim(),
+                                    gst = gst.trim().ifBlank { null },
+                                    photoURL = resolvedPhotoUrl
+                                )
+                                onSave(updated)
+                                Toast.makeText(context, "Profile updated successfully", Toast.LENGTH_SHORT).show()
+                                isUploadingAndSaving = false
                                 sheetState.hide()
                                 onDismiss()
                             }
                         },
+                        enabled = !isUploadingAndSaving,
                         modifier = Modifier
                             .weight(1f)
                             .height(50.dp),
@@ -568,12 +640,20 @@ fun EditCustomerProfileBottomSheet(
                             contentColor = Color.White
                         )
                     ) {
-                        Text(
-                            text = "Save Changes",
-                            fontSize = 14.5.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = Color.White
-                        )
+                        if (isUploadingAndSaving) {
+                            CircularProgressIndicator(
+                                color = Color.White,
+                                strokeWidth = 2.dp,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        } else {
+                            Text(
+                                text = "Save Changes",
+                                fontSize = 14.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = Color.White
+                            )
+                        }
                     }
                 }
 
@@ -610,7 +690,9 @@ fun EditCustomerProfileBottomSheet(
                             .fillMaxWidth()
                             .clickable {
                                 showPhotoOptionsDialog = false
-                                pastedUrlInput = photoUrl ?: ""
+                                pastedUrlInput = photoUrl?.takeUnless {
+                                    it == Constants.DEFAULT_CUSTOMER_PHOTO_URL
+                                } ?: ""
                                 showPasteUrlDialog = true
                             }
                             .padding(vertical = 12.dp),
@@ -621,11 +703,13 @@ fun EditCustomerProfileBottomSheet(
                         Text("Paste Image URL", fontSize = 15.sp, fontWeight = FontWeight.Medium)
                     }
 
-                    if (!photoUrl.isNullOrBlank()) {
+                    if (localPhotoFile != null || (!photoUrl.isNullOrBlank() && photoUrl != Constants.DEFAULT_CUSTOMER_PHOTO_URL)) {
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clickable {
+                                    localPhotoFile?.delete()
+                                    localPhotoFile = null
                                     photoUrl = null
                                     showPhotoOptionsDialog = false
                                     Toast.makeText(context, "Photo removed", Toast.LENGTH_SHORT).show()
@@ -657,7 +741,7 @@ fun EditCustomerProfileBottomSheet(
             text = {
                 Column {
                     Text(
-                        text = "Enter direct image URL (https://... or data:image/...)",
+                        text = "Enter direct image URL (https://...)",
                         fontSize = 12.sp,
                         color = TextSecondary
                     )
@@ -680,10 +764,15 @@ fun EditCustomerProfileBottomSheet(
             confirmButton = {
                 Button(
                     onClick = {
-                        if (pastedUrlInput.isNotBlank()) {
-                            photoUrl = pastedUrlInput.trim()
+                        val trimmed = pastedUrlInput.trim()
+                        if (trimmed.startsWith("http://", ignoreCase = true) || trimmed.startsWith("https://", ignoreCase = true)) {
+                            localPhotoFile?.delete()
+                            localPhotoFile = null
+                            photoUrl = trimmed
                             showPasteUrlDialog = false
                             Toast.makeText(context, "Image URL set", Toast.LENGTH_SHORT).show()
+                        } else {
+                            Toast.makeText(context, "Please enter a valid http/https image URL", Toast.LENGTH_SHORT).show()
                         }
                     },
                     colors = ButtonDefaults.buttonColors(

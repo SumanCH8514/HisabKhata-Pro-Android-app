@@ -1,5 +1,7 @@
 package com.sumanonline.hisabkhata.feature.navigation
 
+import java.net.URLEncoder
+
 sealed class Screen(val route: String) {
     data object Splash : Screen("splash")
     data object Login : Screen("login")
@@ -7,8 +9,17 @@ sealed class Screen(val route: String) {
     data object ForgotPassword : Screen("forgot_password")
 
     data object Customers : Screen("customers")
-    data object CustomerLedger : Screen("customer_ledger/{customerId}") {
-        fun createRoute(customerId: String) = "customer_ledger/$customerId"
+    data object CustomerLedger : Screen("customer_ledger/{customerId}?isShare={isShare}") {
+        fun createRoute(customerId: String, isShare: Boolean = false): String {
+            val encodedId = URLEncoder.encode(customerId, "UTF-8").replace("+", "%20")
+            return "customer_ledger/$encodedId?isShare=$isShare"
+        }
+    }
+    data object PublicShareStatement : Screen("public_share_statement/{customerId}") {
+        fun createRoute(customerId: String): String {
+            val encodedId = URLEncoder.encode(customerId, "UTF-8").replace("+", "%20")
+            return "public_share_statement/$encodedId"
+        }
     }
     data object Reports : Screen("reports")
     data object CustomerReport : Screen("customer_report/{customerId}") {

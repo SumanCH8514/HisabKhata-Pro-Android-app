@@ -60,6 +60,7 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -135,7 +136,8 @@ fun CustomerLedgerScreen(
     customerId: String,
     viewModel: CustomerViewModel,
     onNavigateBack: () -> Unit,
-    onNavigateToReport: (String) -> Unit
+    onNavigateToReport: (String) -> Unit,
+    isShareDeepLink: Boolean = false
 ) {
     val context = LocalContext.current
     val customerState = viewModel.getCustomerById(customerId).collectAsState(initial = null)
@@ -143,6 +145,17 @@ fun CustomerLedgerScreen(
     val transactionsFlow = remember(customerId) { viewModel.getTransactionsForCustomer(customerId) }
     val transactions by transactionsFlow.collectAsState()
     val shimmer = shimmerBrush()
+
+    var isResolvingCustomer by remember(customerId) { mutableStateOf(true) }
+    var customerLookupFailed by remember(customerId) { mutableStateOf(false) }
+
+    LaunchedEffect(customerId) {
+        isResolvingCustomer = true
+        customerLookupFailed = false
+        val found = viewModel.ensureCustomerLoadedForDeepLink(customerId)
+        isResolvingCustomer = false
+        customerLookupFailed = !found
+    }
 
     var showAddGaveSheet by remember { mutableStateOf(false) }
     var showAddGotSheet by remember { mutableStateOf(false) }
@@ -167,11 +180,90 @@ fun CustomerLedgerScreen(
     }
 
     if (customer == null) {
-        LedgerScreenSkeleton(
-            brush = shimmer,
-            rowCount = 10,
-            onNavigateBack = onNavigateBack
-        )
+        if (isResolvingCustomer && !customerLookupFailed) {
+            LedgerScreenSkeleton(
+                brush = shimmer,
+                rowCount = 10,
+                onNavigateBack = onNavigateBack
+            )
+        } else if (isShareDeepLink) {
+            PublicShareStatementScreen(
+                customerId = customerId,
+                showSignInAction = false,
+                onNavigateBack = onNavigateBack
+            )
+        } else {
+            Scaffold(
+                topBar = {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(BrandBlue)
+                            .statusBarsPadding()
+                            .padding(horizontal = 6.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        IconButton(onClick = onNavigateBack) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                                contentDescription = "Back",
+                                tint = Color.White
+                            )
+                        }
+                        Text(
+                            text = "Customer Ledger",
+                            color = Color.White,
+                            fontSize = 17.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                },
+                containerColor = PageBackground
+            ) { innerPadding ->
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(innerPadding)
+                        .padding(24.dp),
+                    verticalArrangement = Arrangement.Center,
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    Text(
+                        text = "Customer not found",
+                        fontSize = 18.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = TextPrimary
+                    )
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Text(
+                        text = "This customer record does not exist in your account or could not be loaded.",
+                        fontSize = 13.5.sp,
+                        color = TextSecondary,
+                        textAlign = TextAlign.Center
+                    )
+                    Spacer(modifier = Modifier.height(20.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        OutlinedButton(
+                            onClick = onNavigateBack,
+                            shape = RoundedCornerShape(10.dp)
+                        ) {
+                            Text("Go Back")
+                        }
+                        Button(
+                            onClick = {
+                                val shareUrl = "${Constants.WEB_PORTAL_BASE_URL}customer/share/$customerId"
+                                val intent = Intent(Intent.ACTION_VIEW, Uri.parse(shareUrl))
+                                context.startActivity(intent)
+                            },
+                            colors = ButtonDefaults.buttonColors(containerColor = BrandBlue),
+                            shape = RoundedCornerShape(10.dp)
+                        ) {
+                            Text("Open Web Link", color = Color.White)
+                        }
+                    }
+                }
+            }
+        }
         return
     }
 
@@ -782,6 +874,7 @@ fun CustomerLedgerScreen(
         EditCustomerProfileBottomSheet(
             customer = customer,
             onDismiss = { showEditDialog = false },
+            onUploadPhoto = { bytes, ext -> viewModel.uploadCustomerPhotoToR2(bytes, ext, customer.id) },
             onSave = { updatedCustomer ->
                 viewModel.updateCustomer(updatedCustomer)
                 showEditDialog = false

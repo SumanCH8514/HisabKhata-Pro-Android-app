@@ -1,6 +1,5 @@
 package com.sumanonline.hisabkhata.core.designsystem.components
 
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Box
@@ -19,7 +18,6 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
@@ -41,17 +39,16 @@ fun CustomerAvatar(
     fontSize: TextUnit = 18.sp,
     showActiveBadge: Boolean = false
 ) {
-    val sanitizedSource = remember(photoUrl) { ImageUtils.sanitizeImageSource(photoUrl) }
+    val sanitizedSource = remember(photoUrl) { ImageUtils.sanitizeCustomerAvatarSource(photoUrl) }
     val context = LocalContext.current
     val imageRequest = remember(sanitizedSource, context) {
-        if (sanitizedSource != null) {
-            ImageRequest.Builder(context)
-                .data(sanitizedSource)
-                .crossfade(true)
-                .error(R.drawable.no_contact_image)
-                .fallback(R.drawable.no_contact_image)
-                .build()
-        } else null
+        ImageRequest.Builder(context)
+            .data(sanitizedSource)
+            .crossfade(true)
+            .placeholder(R.drawable.no_contact_image)
+            .error(R.drawable.no_contact_image)
+            .fallback(R.drawable.no_contact_image)
+            .build()
     }
 
     Box(
@@ -64,21 +61,12 @@ fun CustomerAvatar(
                 .background(backgroundColor),
             contentAlignment = Alignment.Center
         ) {
-            if (imageRequest != null) {
-                AsyncImage(
-                    model = imageRequest,
-                    contentDescription = name,
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier.fillMaxSize()
-                )
-            } else {
-                Image(
-                    painter = painterResource(id = R.drawable.no_contact_image),
-                    contentDescription = name,
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier.fillMaxSize()
-                )
-            }
+            AsyncImage(
+                model = imageRequest,
+                contentDescription = name,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize()
+            )
         }
 
         if (showActiveBadge) {

@@ -7,6 +7,8 @@ import com.sumanonline.hisabkhata.core.network.model.FirebaseCustomerDto
 import com.sumanonline.hisabkhata.core.network.model.FirebasePasswordResetRequest
 import com.sumanonline.hisabkhata.core.network.model.FirebasePasswordResetResponse
 import com.sumanonline.hisabkhata.core.network.model.FirebasePendingPaymentDto
+import com.sumanonline.hisabkhata.core.network.model.FirebaseReminderLogDto
+import com.sumanonline.hisabkhata.core.network.model.FirebaseReminderSettingsDto
 import com.sumanonline.hisabkhata.core.network.model.FirebaseSignInWithIdpRequest
 import com.sumanonline.hisabkhata.core.network.model.FirebaseSignInWithIdpResponse
 import com.sumanonline.hisabkhata.core.network.model.FirebaseTokenRefreshResponse
@@ -182,4 +184,31 @@ interface FirebaseApiService {
         @Body updates: kotlinx.serialization.json.JsonObject,
         @Query("auth") auth: String
     ): Response<Unit>
+
+    @GET("users/{userId}/reminderSettings.json")
+    suspend fun getReminderSettings(
+        @Path("userId") userId: String,
+        @Query("auth") auth: String
+    ): Response<FirebaseReminderSettingsDto?>
+
+    @PUT("users/{userId}/reminderSettings.json")
+    suspend fun putReminderSettings(
+        @Path("userId") userId: String,
+        @Body settings: FirebaseReminderSettingsDto,
+        @Query("auth") auth: String
+    ): Response<FirebaseReminderSettingsDto>
+
+    @GET("users/{userId}/reminderLogs.json")
+    suspend fun getReminderLogs(
+        @Path("userId") userId: String,
+        @Query("auth") auth: String
+    ): Response<Map<String, FirebaseReminderLogDto>?>
+
+    @PUT("users/{userId}/reminderLogs/{logId}.json")
+    suspend fun putReminderLog(
+        @Path("userId") userId: String,
+        @Path("logId") logId: String,
+        @Body log: FirebaseReminderLogDto,
+        @Query("auth") auth: String
+    ): Response<FirebaseReminderLogDto>
 }

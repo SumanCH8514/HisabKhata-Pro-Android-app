@@ -148,7 +148,9 @@ class MainActivity : FragmentActivity() {
             ) {
                 AppNavigation(
                     isBiometricAuthenticated = isBiometricAuthenticated,
-                    deepLinkFlow = deepLinkUriState
+                    deepLinkFlow = deepLinkUriState,
+                    onConsumeDeepLink = { deepLinkUriState.value = null },
+                    onExitApp = { finish() }
                 )
             }
         }

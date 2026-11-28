@@ -146,6 +146,7 @@ class CustomerViewModel @Inject constructor(
     init {
         viewModelScope.launch {
             syncEngine.repairMismatchedTransactionDates()
+            syncEngine.reconcileMismatchedCustomerBalances()
         }
         viewModelScope.launch {
             rawCustomers.collect {
@@ -272,13 +273,15 @@ class CustomerViewModel @Inject constructor(
         dueDate: String? = null
     ) {
         viewModelScope.launch {
-            val signedBalance = if (balanceType.equals("get", ignoreCase = true)) {
+            val signedBalance = if (balanceType.equals("give", ignoreCase = true)) {
                 -Math.abs(openingBalance)
-            } else if (balanceType.equals("give", ignoreCase = true)) {
+            } else if (balanceType.equals("get", ignoreCase = true)) {
                 Math.abs(openingBalance)
             } else {
                 0.0
             }
+
+            val resolvedPhotoUrl = com.sumanonline.hisabkhata.core.common.ImageUtils.resolveCustomerPhotoUrlOrDefault(photoURL)
 
             syncEngine.createCustomerOffline(
                 name = name,
@@ -286,7 +289,7 @@ class CustomerViewModel @Inject constructor(
                 email = email,
                 openingBalance = signedBalance,
                 type = type,
-                photoURL = photoURL,
+                photoURL = resolvedPhotoUrl,
                 gst = gst,
                 dueDate = dueDate
             )
@@ -296,7 +299,8 @@ class CustomerViewModel @Inject constructor(
 
     fun updateCustomer(customer: CustomerEntity) {
         viewModelScope.launch {
-            syncEngine.updateCustomerOffline(customer)
+            val resolvedPhotoUrl = com.sumanonline.hisabkhata.core.common.ImageUtils.resolveCustomerPhotoUrlOrDefault(customer.photoURL)
+            syncEngine.updateCustomerOffline(customer.copy(photoURL = resolvedPhotoUrl))
             triggerSync()
         }
     }
@@ -332,6 +336,46 @@ class CustomerViewModel @Inject constructor(
     fun getTransactionsForCustomer(customerId: String): StateFlow<List<TransactionEntity>> {
         return transactionDao.observeTransactionsByCustomer(customerId)
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+    }
+
+    suspend fun uploadCustomerPhotoToR2(
+        imageBytes: ByteArray,
+        extension: String = "jpg",
+        customerId: String? = null
+    ): String? = withContext(Dispatchers.IO) {
+        try {
+            val cleanExt = if (extension.equals("png", ignoreCase = true)) "png" else "jpg"
+            val mime = if (cleanExt == "png") "image/png" else "image/jpeg"
+            val b64 = android.util.Base64.encodeToString(imageBytes, android.util.Base64.NO_WRAP)
+            val dataUri = "data:$mime;base64,$b64"
+            val custPrefix = if (!customerId.isNullOrBlank()) "cust_${customerId}" else "cust"
+            val filename = "${custPrefix}_${System.currentTimeMillis()}_${UUID.randomUUID().toString().take(6)}.$cleanExt"
+
+            val jsonReq = com.sumanonline.hisabkhata.core.network.model.JsonUploadRequest(
+                image = dataUri,
+                folder = "cust_profile_pictures",
+                filename = filename
+            )
+            val jsonRes = backendApi.uploadFileJson(jsonReq)
+            if (jsonRes.isSuccessful && jsonRes.body()?.success == true && !jsonRes.body()?.url.isNullOrBlank()) {
+                return@withContext jsonRes.body()?.url
+            }
+
+            val mediaType = mime.toMediaTypeOrNull()
+            val requestBody = imageBytes.toRequestBody(mediaType)
+            val filePart = MultipartBody.Part.createFormData("file", filename, requestBody)
+            val folderPart = "cust_profile_pictures".toRequestBody("text/plain".toMediaTypeOrNull())
+            val filenamePart = filename.toRequestBody("text/plain".toMediaTypeOrNull())
+
+            val mpRes = backendApi.uploadFile(filePart, folderPart, filenamePart)
+            if (mpRes.isSuccessful && mpRes.body()?.success == true && !mpRes.body()?.url.isNullOrBlank()) {
+                return@withContext mpRes.body()?.url
+            }
+
+            null
+        } catch (_: Exception) {
+            null
+        }
     }
 
     suspend fun uploadBillToR2(
@@ -486,6 +530,10 @@ class CustomerViewModel @Inject constructor(
     }
 
     fun getCustomerById(customerId: String) = customerDao.observeCustomerById(customerId)
+
+    suspend fun ensureCustomerLoadedForDeepLink(customerId: String): Boolean {
+        return syncEngine.fetchCustomerByIdIfOwned(customerId)
+    }
 
     fun sendEmailReminder(
         customer: CustomerEntity,

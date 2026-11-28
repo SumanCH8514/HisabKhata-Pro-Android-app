@@ -37,17 +37,38 @@
                 <data android:scheme="http" />
                 <data android:scheme="https" />
                 <data android:host="hisabkhata.sumanonline.com" />
+
+                <data android:pathPrefix="/customer/share/" />
+                <data android:pathPrefix="/customer/share" />
+                <data android:pathPrefix="/customer/" />
+                <data android:path="/customer" />
+                <data android:pathPrefix="/ledger/" />
+                <data android:path="/ledger" />
+                <data android:pathPrefix="/transaction/" />
+                <data android:path="/transaction" />
+                <data android:pathPrefix="/entry/" />
+                <data android:path="/entry" />
+                <data android:pathPrefix="/payments" />
+                <data android:pathPrefix="/payment" />
+                <data android:pathPrefix="/verify-payment" />
+                <data android:pathPrefix="/verify" />
+                <data android:pathPrefix="/autoreminder" />
+                <data android:pathPrefix="/auto-reminder" />
+            </intent-filter>
+
+            <intent-filter android:autoVerify="false">
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+
+                <data android:scheme="http" />
+                <data android:scheme="https" />
                 <data android:host="backend.hisabkhata.sumanonline.com" />
 
                 <data android:pathPrefix="/payments" />
                 <data android:pathPrefix="/payment" />
                 <data android:pathPrefix="/verify-payment" />
                 <data android:pathPrefix="/verify" />
-
-                <data android:pathPrefix="/customer" />
-                <data android:pathPrefix="/transaction" />
-                <data android:pathPrefix="/ledger" />
-                <data android:pathPrefix="/entry" />
             </intent-filter>
 
             <intent-filter>

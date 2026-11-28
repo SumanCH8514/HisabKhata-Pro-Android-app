@@ -60,6 +60,39 @@ class PaymentReconciliationEngine @Inject constructor(
         private const val KEY_PROCESSED_UTRS = "processed_utrs"
         private const val KEY_MONITORING_ENABLED = "monitoring_enabled"
         const val PENDING_EXPIRY_MILLIS = 5 * 60 * 1000L
+
+        fun buildPaymentLedgerDescription(
+            amount: Double,
+            customerName: String,
+            detected: DetectedPaymentInfo?,
+            finalUtr: String?,
+            fallbackTimestamp: Long = System.currentTimeMillis()
+        ): String {
+            val formattedAmount = String.format(Locale.ENGLISH, "%.2f", Math.abs(amount))
+            val senderName = detected?.senderName?.trim()?.takeIf { it.isNotBlank() }
+                ?: customerName.trim().ifBlank { "Customer" }
+            val upiId = detected?.upiId?.trim()?.takeIf { it.isNotBlank() }
+            val payerPart = if (upiId != null) "$senderName ($upiId)" else senderName
+            val source = detected?.sourceApp?.trim()?.ifBlank { "BHIM UPI" } ?: "BHIM UPI"
+
+            val bankName = detected?.bankName?.trim()?.takeIf { it.isNotBlank() }
+            val accountNumber = detected?.accountNumber?.trim()?.takeIf { it.isNotBlank() }
+            val cleanUtr = finalUtr?.trim()?.takeIf { it.isNotBlank() && !it.startsWith("UPI_", ignoreCase = true) }
+
+            val bankPart = when {
+                bankName != null && accountNumber != null -> ", credited to your $bankName account ($accountNumber)"
+                bankName != null -> ", credited to your $bankName account"
+                accountNumber != null -> ", credited to your bank account ($accountNumber)"
+                cleanUtr != null -> ", credited to your bank account (Ref: $cleanUtr)"
+                else -> ", credited to your account"
+            }
+
+            val eventTime = Date(detected?.timestamp ?: fallbackTimestamp)
+            val datePart = SimpleDateFormat("dd-MMM-yyyy", Locale.ENGLISH).format(eventTime)
+            val timePart = SimpleDateFormat("hh:mm a", Locale.ENGLISH).format(eventTime)
+
+            return "Online Payment Received: ₹$formattedAmount from $payerPart via $source$bankPart on $datePart at $timePart. For further details, please check your transaction history."
+        }
     }
 
     init {
@@ -209,9 +242,10 @@ class PaymentReconciliationEngine @Inject constructor(
     }
 
     suspend fun confirmAndCreditLedger(requestId: String, manualUtr: String? = null): Result<String> = withContext(Dispatchers.IO) {
+        val existingEntity = pendingPaymentDao.getPaymentById(requestId)
         val current = _activeRequest.value
         val request = if (current?.id == requestId) current else {
-            val entity = pendingPaymentDao.getPaymentById(requestId)
+            val entity = existingEntity
                 ?: return@withContext Result.failure(IllegalStateException("Payment request not found"))
             QrPaymentRequest(
                 id = entity.id,
@@ -234,26 +268,32 @@ class PaymentReconciliationEngine @Inject constructor(
         }
 
         try {
-            val detected = request.detectedPayment
-            val source = detected?.sourceApp?.ifBlank { "BHIM UPI" } ?: "BHIM UPI"
-            val rawNotification = detected?.rawText?.ifBlank { detected.rawTitle }
+            val note = buildPaymentLedgerDescription(
+                amount = request.amount,
+                customerName = request.customerName,
+                detected = request.detectedPayment,
+                finalUtr = finalUtr
+            )
 
-            val dateTimeFormat = SimpleDateFormat("dd-MMM-yyyy_hh:mma", Locale.ENGLISH)
-            val dateFormatted = dateTimeFormat.format(Date(detected?.timestamp ?: System.currentTimeMillis()))
-
-            val note = if (!rawNotification.isNullOrBlank()) {
-                val cleanNotification = rawNotification.trim().trimEnd('.')
-                "Online Payment via $source (Note: $cleanNotification. at date and time($dateFormatted))"
-            } else {
-                "Online Payment via $source (Ref: $finalUtr at date and time($dateFormatted))"
-            }
+            val proofAttachments = existingEntity?.screenshot
+                ?.trim()
+                ?.takeIf { !it.startsWith("data:image", ignoreCase = true) }
+                ?.split(",")
+                ?.map { it.trim() }
+                ?.filter {
+                    it.startsWith("http://", ignoreCase = true) ||
+                        it.startsWith("https://", ignoreCase = true)
+                }
+                ?: emptyList()
 
             val txId = syncEngine.createTransactionOffline(
                 customerId = request.customerId,
                 amount = Math.abs(request.amount),
                 type = Constants.TX_TYPE_GOT,
                 description = note,
-                date = DateUtils.todayIso()
+                date = DateUtils.todayIso(),
+                attachment = proofAttachments.firstOrNull(),
+                attachments = proofAttachments
             )
 
             markUtrProcessed(finalUtr)
@@ -266,7 +306,7 @@ class PaymentReconciliationEngine @Inject constructor(
                     customerName = request.customerName,
                     amount = request.amount,
                     transactionId = finalUtr,
-                    screenshot = null,
+                    screenshot = existingEntity?.screenshot,
                     status = "approved",
                     timestamp = System.currentTimeMillis()
                 )

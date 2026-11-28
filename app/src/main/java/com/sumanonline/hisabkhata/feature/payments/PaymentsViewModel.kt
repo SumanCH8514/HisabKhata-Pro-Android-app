@@ -13,7 +13,9 @@ import com.sumanonline.hisabkhata.core.database.entity.PendingPaymentEntity
 import com.sumanonline.hisabkhata.core.network.FirebaseApiService
 import com.sumanonline.hisabkhata.core.network.BackendApiService
 import com.sumanonline.hisabkhata.core.network.model.EmailRequest
+import com.sumanonline.hisabkhata.core.network.model.JsonUploadRequest
 import com.sumanonline.hisabkhata.core.common.Constants
+import com.sumanonline.hisabkhata.core.common.DateUtils
 import com.sumanonline.hisabkhata.core.security.SecureSessionManager
 import com.sumanonline.hisabkhata.core.sync.SyncEngine
 import dagger.hilt.android.lifecycle.HiltViewModel
@@ -260,9 +262,53 @@ class PaymentsViewModel @Inject constructor(
         }
     }
 
+    private suspend fun resolveProofAttachments(
+        rawScreenshot: String?,
+        customerId: String
+    ): List<String> = withContext(Dispatchers.IO) {
+        val trimmed = rawScreenshot?.trim()
+        if (trimmed.isNullOrBlank()) return@withContext emptyList()
+
+        if (trimmed.startsWith("data:image", ignoreCase = true)) {
+            val isPng = trimmed.startsWith("data:image/png", ignoreCase = true)
+            val ext = if (isPng) "png" else "jpg"
+            val prefix = if (customerId.isNotBlank()) "proof_${customerId}" else "proof"
+            val filename = "${prefix}_${System.currentTimeMillis()}.$ext"
+            return@withContext try {
+                val res = backendApi.uploadFileJson(
+                    JsonUploadRequest(
+                        image = trimmed,
+                        folder = "transaction_attachments",
+                        filename = filename
+                    )
+                )
+                val uploadedUrl = res.body()?.url?.trim()
+                if (res.isSuccessful && res.body()?.success == true && !uploadedUrl.isNullOrBlank()) {
+                    listOf(uploadedUrl)
+                } else {
+                    emptyList()
+                }
+            } catch (_: Exception) {
+                emptyList()
+            }
+        }
+
+        trimmed.split(",")
+            .map { it.trim() }
+            .filter {
+                it.startsWith("http://", ignoreCase = true) ||
+                    it.startsWith("https://", ignoreCase = true)
+            }
+    }
+
     fun approvePayment(payment: PendingPaymentEntity, onComplete: ((Boolean) -> Unit)? = null) {
         viewModelScope.launch {
             try {
+                val latestPayment = pendingPaymentDao.getPaymentById(payment.id) ?: payment
+                val proofAttachments = resolveProofAttachments(
+                    rawScreenshot = latestPayment.screenshot ?: payment.screenshot,
+                    customerId = payment.customerId
+                )
 
                 val absAmount = Math.abs(payment.amount)
                 syncEngine.createTransactionOffline(
@@ -270,7 +316,9 @@ class PaymentsViewModel @Inject constructor(
                     amount = absAmount,
                     type = "GOT",
                     description = "Online UPI Payment (UTR: ${payment.transactionId ?: "N/A"})",
-                    date = com.sumanonline.hisabkhata.core.common.DateUtils.todayIso()
+                    date = DateUtils.todayIso(),
+                    attachment = proofAttachments.firstOrNull(),
+                    attachments = proofAttachments
                 )
 
                 pendingPaymentDao.updateStatus(payment.id, "approved")

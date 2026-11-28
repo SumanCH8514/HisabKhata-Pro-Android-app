@@ -33,7 +33,7 @@ abstract class BaseUpiNotificationParser : UpiNotificationParser {
         )
 
         private val SENDER_FROM_PATTERN = Pattern.compile(
-            """(?:from|by)\s+([A-Za-z0-9\s.]+?)(?:\s+(?:via|into|to|using|on|Ref|UTR|UPI|\.)|$)""",
+            """(?:from|by)\s+([A-Za-z0-9\s.]+?)(?:\s+(?:via|into|to|using|on|Ref|UTR|UPI)|\s*\(|\.\s*$|\.$|$)""",
             Pattern.CASE_INSENSITIVE
         )
 
@@ -241,7 +241,7 @@ abstract class BaseUpiNotificationParser : UpiNotificationParser {
     }
 
     protected fun extractUpiId(fullText: String): String? {
-        val upiPattern = Pattern.compile("""\b([a-zA-Z0-9.\-_]{2,64}@[a-zA-Z]{2,32})\b""")
+        val upiPattern = Pattern.compile("""([a-zA-Z0-9.\-_*]{2,64}@[a-zA-Z]{2,32})""")
         val matcher = upiPattern.matcher(fullText)
         if (matcher.find()) {
             return matcher.group(1)?.trim()

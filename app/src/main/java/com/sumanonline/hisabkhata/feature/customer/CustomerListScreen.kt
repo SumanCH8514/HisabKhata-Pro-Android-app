@@ -459,6 +459,7 @@ fun CustomerListScreen(
     if (showAddDialog) {
         AddEditCustomerDialog(
             onDismiss = { showAddDialog = false },
+            onUploadPhoto = { bytes, ext -> viewModel.uploadCustomerPhotoToR2(bytes, ext) },
             onConfirm = { name, phone, email, openingBalance, balanceType, type, photoUrl, gst ->
                 viewModel.addCustomer(
                     name = name,

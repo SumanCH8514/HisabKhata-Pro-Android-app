@@ -1,7 +1,7 @@
 package com.sumanonline.hisabkhata.feature.autoreminder
 
 import android.widget.Toast
-import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -19,7 +19,6 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -27,22 +26,18 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.outlined.Send
 import androidx.compose.material.icons.automirrored.outlined.TrendingUp
 import androidx.compose.material.icons.filled.AccessTime
-import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.NotificationsActive
+import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.outlined.CalendarMonth
 import androidx.compose.material.icons.outlined.CheckCircle
-import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.Group
-import androidx.compose.material.icons.outlined.Mail
 import androidx.compose.material.icons.outlined.MarkEmailRead
-import androidx.compose.material.icons.outlined.NearMe
-import androidx.compose.material.icons.outlined.PlayCircleOutline
-import androidx.compose.material.icons.outlined.Schedule
+import androidx.compose.material.icons.outlined.Today
 import androidx.compose.material.icons.outlined.Verified
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -53,7 +48,6 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -64,6 +58,8 @@ import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -72,7 +68,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
@@ -81,6 +79,9 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.sumanonline.hisabkhata.R
 import com.sumanonline.hisabkhata.core.common.CurrencyFormatter
 import com.sumanonline.hisabkhata.core.common.DateUtils
@@ -89,22 +90,23 @@ import com.sumanonline.hisabkhata.core.designsystem.BorderLight
 import com.sumanonline.hisabkhata.core.designsystem.BrandBlue
 import com.sumanonline.hisabkhata.core.designsystem.BrandBlueLight
 import com.sumanonline.hisabkhata.core.designsystem.GiveRed
-import com.sumanonline.hisabkhata.core.designsystem.GiveRedLight
 import com.sumanonline.hisabkhata.core.designsystem.GotGreen
-import com.sumanonline.hisabkhata.core.designsystem.GotGreenLight
 import com.sumanonline.hisabkhata.core.designsystem.PageBackground
 import com.sumanonline.hisabkhata.core.designsystem.SurfaceWhite
 import com.sumanonline.hisabkhata.core.designsystem.TextPrimary
 import com.sumanonline.hisabkhata.core.designsystem.TextSecondary
-import com.sumanonline.hisabkhata.core.designsystem.TextTertiary
 import com.sumanonline.hisabkhata.core.designsystem.WarningAmber
 import com.sumanonline.hisabkhata.core.designsystem.components.AppBottomBar
 import com.sumanonline.hisabkhata.core.designsystem.components.AppTopBar
 import com.sumanonline.hisabkhata.core.designsystem.components.BottomTab
 import com.sumanonline.hisabkhata.core.designsystem.isAppDark
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import kotlin.math.abs
+import kotlin.time.Duration.Companion.seconds
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -115,14 +117,40 @@ fun AutoReminderScreen(
     onNavigateToLedger: (String) -> Unit
 ) {
     val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
     val rules by viewModel.rules.collectAsState()
     val stats by viewModel.stats.collectAsState()
     val selectedTab by viewModel.selectedTab.collectAsState()
     val awaitingCustomers by viewModel.awaitingCustomers.collectAsState()
     val dispatchedLogs by viewModel.dispatchedLogs.collectAsState()
+    val groupedMailReports by viewModel.groupedMailReports.collectAsState()
+    val expandedMonthKeys by viewModel.expandedMonthKeys.collectAsState()
+    val expandedDayKeys by viewModel.expandedDayKeys.collectAsState()
     val isRunningBatch by viewModel.isRunningBatch.collectAsState()
+    val isRefreshing by viewModel.isRefreshing.collectAsState()
+    val sendingCustomerId by viewModel.sendingCustomerId.collectAsState()
+    val resendingLogId by viewModel.resendingLogId.collectAsState()
 
     var showEditRulesSheet by remember { mutableStateOf(false) }
+
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                viewModel.refreshRealtimeData(syncCustomers = true)
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+        }
+    }
+
+    LaunchedEffect(Unit) {
+        while (isActive) {
+            delay(30.seconds)
+            viewModel.refreshRealtimeData(syncCustomers = true)
+        }
+    }
 
     Scaffold(
         topBar = {
@@ -140,23 +168,46 @@ fun AutoReminderScreen(
                     )
                 },
                 actions = {
+                    IconButton(
+                        onClick = { viewModel.refreshRealtimeData(syncCustomers = true) },
+                        enabled = !isRefreshing && !isRunningBatch,
+                        modifier = Modifier.size(32.dp)
+                    ) {
+                        if (isRefreshing) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(16.dp),
+                                strokeWidth = 2.dp,
+                                color = Color.White
+                            )
+                        } else {
+                            Icon(
+                                imageVector = Icons.Default.Refresh,
+                                contentDescription = "Refresh reminders",
+                                tint = Color.White,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.width(4.dp))
+
                     Button(
                         onClick = {
                             viewModel.runBatchNow { successes, failures ->
-                                if (successes > 0) {
-                                    Toast.makeText(
-                                        context,
-                                        "Batch run complete! $successes reminder emails dispatched successfully.",
-                                        Toast.LENGTH_LONG
-                                    ).show()
-                                } else if (failures > 0) {
-                                    Toast.makeText(context, "Failed to send batch reminder emails.", Toast.LENGTH_SHORT).show()
-                                } else {
-                                    Toast.makeText(context, "No customers awaiting email reminders.", Toast.LENGTH_SHORT).show()
+                                val message = when {
+                                    successes > 0 && failures > 0 ->
+                                        "Dispatched $successes reminders ($failures failed)."
+                                    successes > 0 ->
+                                        "Batch run complete! $successes reminder email${if (successes == 1) "" else "s"} dispatched."
+                                    failures > 0 ->
+                                        "Failed to send $failures reminder email${if (failures == 1) "" else "s"}."
+                                    else ->
+                                        "No customers with valid email awaiting reminders."
                                 }
+                                Toast.makeText(context, message, Toast.LENGTH_LONG).show()
                             }
                         },
-                        enabled = stats.awaitingCount > 0 && !isRunningBatch,
+                        enabled = stats.eligibleEmailCount > 0 && !isRunningBatch,
                         colors = ButtonDefaults.buttonColors(
                             containerColor = Color.White,
                             contentColor = BrandBlue,
@@ -189,7 +240,7 @@ fun AutoReminderScreen(
                             )
                             Spacer(modifier = Modifier.width(4.dp))
                             Text(
-                                text = "Run Now (${stats.awaitingCount})",
+                                text = "Run Now (${stats.eligibleEmailCount})",
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.Bold,
                                 color = BrandBlue
@@ -214,7 +265,6 @@ fun AutoReminderScreen(
             contentPadding = PaddingValues(top = 16.dp, bottom = 16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-
             item(key = "cron_status_card") {
                 Box(modifier = Modifier.padding(horizontal = 16.dp)) {
                     AutomatedDailyDuesCard(
@@ -226,6 +276,37 @@ fun AutoReminderScreen(
             }
 
             item(key = "kpi_metrics_grid") {
+                val deliveryRateText = if (stats.dispatchedCount == 0) "—" else "${stats.deliveryRate}%"
+                val deliveryRateColor = when {
+                    stats.dispatchedCount == 0 -> TextPrimary
+                    stats.deliveryRate >= 80 -> GotGreen
+                    stats.deliveryRate >= 50 -> WarningAmber
+                    else -> GiveRed
+                }
+                val deliverySubtitle = if (stats.dispatchedCount == 0) {
+                    "No dispatches yet"
+                } else {
+                    "${stats.deliveredCount} of ${stats.dispatchedCount} delivered"
+                }
+                val dispatchedSubtitle = if (stats.dispatchedCount == 0) {
+                    "No logs saved yet"
+                } else if (stats.failedCount > 0) {
+                    "${stats.deliveredCount} sent • ${stats.failedCount} failed"
+                } else {
+                    "All logs synced"
+                }
+                val remindedDuesSubtitle = if (stats.remindedCustomerCount > 0) {
+                    val plural = if (stats.remindedCustomerCount == 1) "" else "s"
+                    "${stats.remindedCustomerCount} active customer$plural"
+                } else {
+                    "Customer receivables"
+                }
+                val awaitingSubtitle = if (stats.awaitingCount == stats.eligibleEmailCount) {
+                    "Ready for next run"
+                } else {
+                    "${stats.eligibleEmailCount} with valid email"
+                }
+
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -240,7 +321,7 @@ fun AutoReminderScreen(
                             modifier = Modifier.weight(1f),
                             title = "DISPATCHED",
                             value = stats.dispatchedCount.toString(),
-                            subtitle = "Total logs saved",
+                            subtitle = dispatchedSubtitle,
                             icon = {
                                 Icon(
                                     imageVector = Icons.AutoMirrored.Outlined.Send,
@@ -255,13 +336,13 @@ fun AutoReminderScreen(
                             modifier = Modifier.weight(1f),
                             title = "REMINDED DUES",
                             value = CurrencyFormatter.formatInr(stats.totalRemindedDues),
-                            valueColor = GiveRed,
-                            subtitle = "Customer receivables",
+                            valueColor = if (stats.totalRemindedDues > 0.0) GiveRed else GotGreen,
+                            subtitle = remindedDuesSubtitle,
                             icon = {
                                 Icon(
                                     imageVector = Icons.AutoMirrored.Outlined.TrendingUp,
                                     contentDescription = null,
-                                    tint = GiveRed,
+                                    tint = if (stats.totalRemindedDues > 0.0) GiveRed else GotGreen,
                                     modifier = Modifier.size(16.dp)
                                 )
                             }
@@ -275,14 +356,14 @@ fun AutoReminderScreen(
                         MetricKpiCard(
                             modifier = Modifier.weight(1f),
                             title = "DELIVERY RATE",
-                            value = "${stats.deliveryRate}%",
-                            valueColor = GotGreen,
-                            subtitle = "100% delivered",
+                            value = deliveryRateText,
+                            valueColor = deliveryRateColor,
+                            subtitle = deliverySubtitle,
                             icon = {
                                 Icon(
                                     imageVector = Icons.Outlined.CheckCircle,
                                     contentDescription = null,
-                                    tint = GotGreen,
+                                    tint = deliveryRateColor,
                                     modifier = Modifier.size(16.dp)
                                 )
                             }
@@ -293,7 +374,7 @@ fun AutoReminderScreen(
                             title = "AWAITING DUE",
                             value = stats.awaitingCount.toString(),
                             valueColor = Color(0xFF9333EA),
-                            subtitle = "Ready for next run",
+                            subtitle = awaitingSubtitle,
                             icon = {
                                 Icon(
                                     imageVector = Icons.Outlined.Group,
@@ -324,10 +405,13 @@ fun AutoReminderScreen(
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(horizontal = 16.dp, vertical = 4.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
+                        Row(
+                            modifier = Modifier.weight(1f),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
                             Icon(
                                 imageVector = Icons.Outlined.Group,
                                 contentDescription = null,
@@ -337,31 +421,48 @@ fun AutoReminderScreen(
                             Spacer(modifier = Modifier.width(6.dp))
                             Text(
                                 text = "Customers with Pending Dues (${awaitingCustomers.size})",
-                                fontSize = 13.5.sp,
+                                fontSize = 13.sp,
                                 fontWeight = FontWeight.Bold,
-                                color = TextPrimary
+                                color = TextPrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
+                        }
+
+                        val allEmailsValid = awaitingCustomers.isNotEmpty() &&
+                            stats.eligibleEmailCount == awaitingCustomers.size
+                        val pillTint = when {
+                            allEmailsValid -> GotGreen
+                            stats.eligibleEmailCount > 0 -> BrandBlue
+                            else -> TextSecondary
                         }
 
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             modifier = Modifier
-                                .clip(RoundedCornerShape(12.dp))
-                                .background(BorderLight.copy(alpha = 0.5f))
-                                .padding(horizontal = 8.dp, vertical = 3.dp)
+                                .clip(RoundedCornerShape(50))
+                                .background(pillTint.copy(alpha = if (isAppDark) 0.18f else 0.10f))
+                                .border(
+                                    width = 0.5.dp,
+                                    color = pillTint.copy(alpha = 0.30f),
+                                    shape = RoundedCornerShape(50)
+                                )
+                                .padding(horizontal = 9.dp, vertical = 4.dp)
                         ) {
                             Icon(
                                 imageVector = Icons.Outlined.Verified,
                                 contentDescription = null,
-                                tint = GotGreen,
+                                tint = pillTint,
                                 modifier = Modifier.size(12.dp)
                             )
                             Spacer(modifier = Modifier.width(4.dp))
                             Text(
-                                text = "Email verified",
+                                text = "${stats.eligibleEmailCount}/${awaitingCustomers.size} verified",
                                 fontSize = 11.sp,
-                                fontWeight = FontWeight.Medium,
-                                color = TextSecondary
+                                fontWeight = FontWeight.SemiBold,
+                                color = pillTint,
+                                maxLines = 1,
+                                softWrap = false
                             )
                         }
                     }
@@ -406,10 +507,18 @@ fun AutoReminderScreen(
                         contentType = { "awaiting_card" }
                     ) { customer ->
                         Box(modifier = Modifier.padding(horizontal = 16.dp)) {
+                            val isValidRecipient = if (rules.autoEmailVerification) {
+                                AutoReminderViewModel.isValidEmail(customer.email)
+                            } else {
+                                customer.email.isNotBlank()
+                            }
                             AwaitingCustomerCard(
                                 customer = customer,
+                                canSend = isValidRecipient,
+                                isSending = sendingCustomerId == customer.id,
+                                isBusy = sendingCustomerId != null || isRunningBatch,
                                 onSendRemind = {
-                                    viewModel.sendSingleReminder(customer) { success, msg ->
+                                    viewModel.sendSingleReminder(customer) { _, msg ->
                                         Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
                                     }
                                 },
@@ -421,42 +530,216 @@ fun AutoReminderScreen(
                     }
                 }
             } else {
+                val totalDaysCount = groupedMailReports.sumOf { it.days.size }
+                val areAllExpanded = groupedMailReports.isNotEmpty() &&
+                    expandedMonthKeys.size == groupedMailReports.size &&
+                    expandedDayKeys.size == totalDaysCount
+                val hasAnyExpanded = expandedMonthKeys.isNotEmpty() || expandedDayKeys.isNotEmpty()
 
                 item(key = "reports_header") {
-                    Row(
+                    Column(
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(horizontal = 16.dp, vertical = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Icon(
-                            imageVector = Icons.Outlined.MarkEmailRead,
-                            contentDescription = null,
-                            tint = BrandBlue,
-                            modifier = Modifier.size(16.dp)
-                        )
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text(
-                            text = "Sent Email Logs (${dispatchedLogs.size})",
-                            fontSize = 13.5.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = TextPrimary
-                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Row(
+                                modifier = Modifier.weight(1f),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.MarkEmailRead,
+                                    contentDescription = null,
+                                    tint = BrandBlue,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    text = "Sent Email Logs (${dispatchedLogs.size})",
+                                    fontSize = 13.5.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = TextPrimary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+
+                            if (dispatchedLogs.isNotEmpty()) {
+                                Text(
+                                    text = "${stats.deliveredCount} delivered",
+                                    fontSize = 11.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = GotGreen
+                                )
+                            }
+                        }
+
+                        if (groupedMailReports.isNotEmpty()) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                val monthWord = if (groupedMailReports.size == 1) "month" else "months"
+                                val dayWord = if (totalDaysCount == 1) "day" else "days"
+                                Text(
+                                    text = "${groupedMailReports.size} $monthWord • $totalDaysCount $dayWord",
+                                    fontSize = 11.5.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    color = TextSecondary
+                                )
+
+                                Row(
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    if (!areAllExpanded) {
+                                        Box(
+                                            modifier = Modifier
+                                                .clip(RoundedCornerShape(50))
+                                                .background(BrandBlueLight)
+                                                .clickable { viewModel.expandAllReports() }
+                                                .padding(horizontal = 10.dp, vertical = 4.dp)
+                                        ) {
+                                            Text(
+                                                text = "Expand All",
+                                                fontSize = 11.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = BrandBlue
+                                            )
+                                        }
+                                    }
+
+                                    if (hasAnyExpanded) {
+                                        Box(
+                                            modifier = Modifier
+                                                .clip(RoundedCornerShape(50))
+                                                .background(BorderLight.copy(alpha = 0.55f))
+                                                .clickable { viewModel.collapseAllReports() }
+                                                .padding(horizontal = 10.dp, vertical = 4.dp)
+                                        ) {
+                                            Text(
+                                                text = "Collapse All",
+                                                fontSize = 11.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = TextSecondary
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
 
-                items(
-                    items = dispatchedLogs,
-                    key = { it.id },
-                    contentType = { "log_card" }
-                ) { log ->
-                    Box(modifier = Modifier.padding(horizontal = 16.dp)) {
-                        DispatchedMailReportCard(
-                            log = log,
-                            onResend = {
-                                Toast.makeText(context, "Resent statement email to ${log.customerEmail}", Toast.LENGTH_SHORT).show()
+                if (groupedMailReports.isEmpty()) {
+                    item(key = "empty_reports") {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(32.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                Icon(
+                                    imageVector = Icons.Outlined.MarkEmailRead,
+                                    contentDescription = null,
+                                    tint = BrandBlue,
+                                    modifier = Modifier.size(48.dp)
+                                )
+                                Spacer(modifier = Modifier.height(10.dp))
+                                Text(
+                                    text = "No Reminder Logs Yet",
+                                    fontSize = 15.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = TextPrimary
+                                )
+                                Spacer(modifier = Modifier.height(4.dp))
+                                Text(
+                                    text = "Send an individual reminder or tap Run Now to dispatch reminders and record live delivery reports.",
+                                    fontSize = 12.5.sp,
+                                    color = TextSecondary,
+                                    textAlign = TextAlign.Center
+                                )
                             }
-                        )
+                        }
+                    }
+                } else {
+                    groupedMailReports.forEach { monthGroup ->
+                        val isMonthExpanded = monthGroup.monthKey in expandedMonthKeys
+                        item(
+                            key = "month_${monthGroup.monthKey}",
+                            contentType = "month_header"
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .padding(horizontal = 16.dp)
+                                    .animateItem()
+                            ) {
+                                MonthGroupHeaderCard(
+                                    monthGroup = monthGroup,
+                                    isExpanded = isMonthExpanded,
+                                    onToggle = { viewModel.toggleMonthExpanded(monthGroup.monthKey) }
+                                )
+                            }
+                        }
+
+                        if (isMonthExpanded) {
+                            monthGroup.days.forEach { dayGroup ->
+                                val isDayExpanded = dayGroup.dayKey in expandedDayKeys
+                                item(
+                                    key = "day_${dayGroup.dayKey}",
+                                    contentType = "day_header"
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .padding(start = 24.dp, end = 16.dp)
+                                            .animateItem()
+                                    ) {
+                                        DayGroupHeaderCard(
+                                            dayGroup = dayGroup,
+                                            isExpanded = isDayExpanded,
+                                            onToggle = { viewModel.toggleDayExpanded(dayGroup.dayKey) }
+                                        )
+                                    }
+                                }
+
+                                if (isDayExpanded) {
+                                    items(
+                                        items = dayGroup.logs,
+                                        key = { log -> "log_${dayGroup.dayKey}_${log.id}" },
+                                        contentType = { "log_card" }
+                                    ) { log ->
+                                        Box(
+                                            modifier = Modifier
+                                                .padding(start = 32.dp, end = 16.dp)
+                                                .animateItem()
+                                        ) {
+                                            DispatchedMailReportCard(
+                                                log = log,
+                                                isResending = resendingLogId == log.id,
+                                                isBusy = resendingLogId != null || isRunningBatch,
+                                                onCardClick = if (log.customerId.isNotBlank()) {
+                                                    { onNavigateToLedger(log.customerId) }
+                                                } else {
+                                                    null
+                                                },
+                                                onResend = {
+                                                    viewModel.resendReminder(log) { _, msg ->
+                                                        Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                                                    }
+                                                }
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -671,7 +954,6 @@ private fun AutomatedDailyDuesCard(
                 .fillMaxWidth()
                 .padding(16.dp)
         ) {
-
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -681,7 +963,6 @@ private fun AutomatedDailyDuesCard(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-
                     val activeBg = if (rules.isCronActive) GotGreen.copy(alpha = if (isAppDark) 0.22f else 0.12f) else BorderLight.copy(alpha = 0.5f)
                     val activeColor = if (rules.isCronActive) GotGreen else TextSecondary
                     Box(
@@ -858,7 +1139,6 @@ private fun SegmentedTabRow(
             .padding(4.dp),
         horizontalArrangement = Arrangement.spacedBy(4.dp)
     ) {
-
         val isTab1 = selectedTab == AutoReminderTab.MAIL_REPORTS
         Row(
             modifier = Modifier
@@ -934,6 +1214,9 @@ private fun SegmentedTabRow(
 @Composable
 private fun AwaitingCustomerCard(
     customer: CustomerEntity,
+    canSend: Boolean,
+    isSending: Boolean,
+    isBusy: Boolean,
     onSendRemind: () -> Unit,
     onViewStatement: () -> Unit
 ) {
@@ -949,7 +1232,6 @@ private fun AwaitingCustomerCard(
                 .fillMaxWidth()
                 .padding(14.dp)
         ) {
-
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -992,7 +1274,7 @@ private fun AwaitingCustomerCard(
                     Text(
                         text = customer.email.ifBlank { "No email registered" },
                         fontSize = 12.sp,
-                        color = if (customer.email.isNotBlank()) TextSecondary else GiveRed,
+                        color = if (canSend) TextSecondary else GiveRed,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
@@ -1000,7 +1282,7 @@ private fun AwaitingCustomerCard(
 
                 Column(horizontalAlignment = Alignment.End) {
                     Text(
-                        text = CurrencyFormatter.formatInr(Math.abs(customer.balance)),
+                        text = CurrencyFormatter.formatInr(abs(customer.balance)),
                         fontSize = 16.5.sp,
                         fontWeight = FontWeight.Bold,
                         color = GiveRed
@@ -1043,27 +1325,41 @@ private fun AwaitingCustomerCard(
 
                 OutlinedButton(
                     onClick = onSendRemind,
-                    enabled = customer.email.isNotBlank(),
+                    enabled = canSend && !isBusy,
                     colors = ButtonDefaults.outlinedButtonColors(
                         contentColor = BrandBlue
                     ),
-                    border = BorderStroke(1.dp, BrandBlue.copy(alpha = 0.6f)),
+                    border = BorderStroke(1.dp, BrandBlue.copy(alpha = if (canSend) 0.6f else 0.25f)),
                     shape = RoundedCornerShape(20.dp),
-                    contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 14.dp, vertical = 4.dp),
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 4.dp),
                     modifier = Modifier.height(34.dp)
                 ) {
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Outlined.Send,
-                        contentDescription = null,
-                        tint = BrandBlue,
-                        modifier = Modifier.size(13.dp)
-                    )
-                    Spacer(modifier = Modifier.width(4.dp))
-                    Text(
-                        text = "Remind",
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Bold
-                    )
+                    if (isSending) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(13.dp),
+                            strokeWidth = 2.dp,
+                            color = BrandBlue
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = "Sending…",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    } else {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Outlined.Send,
+                            contentDescription = null,
+                            tint = if (canSend) BrandBlue else TextSecondary,
+                            modifier = Modifier.size(13.dp)
+                        )
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text(
+                            text = "Remind",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
                 }
             }
         }
@@ -1073,6 +1369,9 @@ private fun AwaitingCustomerCard(
 @Composable
 private fun DispatchedMailReportCard(
     log: ReminderLogItem,
+    isResending: Boolean,
+    isBusy: Boolean,
+    onCardClick: (() -> Unit)?,
     onResend: () -> Unit
 ) {
     val dateStr = remember(log.timestamp) {
@@ -1082,8 +1381,20 @@ private fun DispatchedMailReportCard(
         "$formatted • $relative"
     }
 
+    val badgeColor = if (log.isDelivered) GotGreen else GiveRed
+    val badgeBg = badgeColor.copy(alpha = if (isAppDark) 0.22f else 0.12f)
+    val badgeText = if (log.isDelivered) "✓ Delivered" else "✕ Failed"
+
     Card(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier
+            .fillMaxWidth()
+            .then(
+                if (onCardClick != null) {
+                    Modifier.clickable(onClick = onCardClick)
+                } else {
+                    Modifier
+                }
+            ),
         shape = RoundedCornerShape(14.dp),
         colors = CardDefaults.cardColors(containerColor = SurfaceWhite),
         border = BorderStroke(1.dp, BorderLight),
@@ -1104,13 +1415,17 @@ private fun DispatchedMailReportCard(
                         text = log.customerName.ifBlank { "Customer" },
                         fontSize = 15.sp,
                         fontWeight = FontWeight.Bold,
-                        color = TextPrimary
+                        color = TextPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                     Spacer(modifier = Modifier.height(2.dp))
                     Text(
                         text = log.customerEmail,
                         fontSize = 12.sp,
-                        color = TextSecondary
+                        color = TextSecondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                     Spacer(modifier = Modifier.height(3.dp))
                     Row(
@@ -1130,6 +1445,16 @@ private fun DispatchedMailReportCard(
                             color = TextSecondary
                         )
                     }
+                    if (!log.isDelivered && !log.errorMessage.isNullOrBlank()) {
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Text(
+                            text = log.errorMessage,
+                            fontSize = 11.sp,
+                            color = GiveRed,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
                 }
 
                 Column(horizontalAlignment = Alignment.End) {
@@ -1143,14 +1468,14 @@ private fun DispatchedMailReportCard(
                     Box(
                         modifier = Modifier
                             .clip(RoundedCornerShape(8.dp))
-                            .background(GotGreen.copy(alpha = if (isAppDark) 0.22f else 0.12f))
+                            .background(badgeBg)
                             .padding(horizontal = 7.dp, vertical = 2.dp)
                     ) {
                         Text(
-                            text = "✓ Delivered",
+                            text = badgeText,
                             fontSize = 10.5.sp,
                             fontWeight = FontWeight.Bold,
-                            color = GotGreen
+                            color = badgeColor
                         )
                     }
                 }
@@ -1162,23 +1487,258 @@ private fun DispatchedMailReportCard(
 
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.End
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
             ) {
+                if (onCardClick != null) {
+                    Text(
+                        text = "View Ledger",
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = BrandBlue
+                    )
+                } else {
+                    Spacer(modifier = Modifier.width(1.dp))
+                }
+
                 OutlinedButton(
                     onClick = onResend,
+                    enabled = !isBusy,
                     shape = RoundedCornerShape(16.dp),
                     border = BorderStroke(0.8.dp, BorderLight),
-                    contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 12.dp, vertical = 2.dp),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 2.dp),
                     modifier = Modifier.height(30.dp)
                 ) {
-                    Text(
-                        text = "Resend",
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = TextSecondary
-                    )
+                    if (isResending) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(11.dp),
+                            strokeWidth = 1.8.dp,
+                            color = BrandBlue
+                        )
+                        Spacer(modifier = Modifier.width(5.dp))
+                        Text(
+                            text = "Sending…",
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = BrandBlue
+                        )
+                    } else {
+                        Text(
+                            text = "Resend",
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = TextSecondary
+                        )
+                    }
                 }
             }
         }
     }
 }
+
+@Composable
+private fun MonthGroupHeaderCard(
+    monthGroup: ReminderMonthGroup,
+    isExpanded: Boolean,
+    onToggle: () -> Unit
+) {
+    val chevronRotation by animateFloatAsState(
+        targetValue = if (isExpanded) 180f else 0f,
+        label = "month_chevron_rotation"
+    )
+    val dayWord = if (monthGroup.days.size == 1) "day" else "days"
+    val mailWord = if (monthGroup.totalCount == 1) "mail" else "mails"
+    val subtitleText = buildString {
+        append("${monthGroup.days.size} $dayWord • ${monthGroup.totalCount} $mailWord")
+        if (monthGroup.failedCount > 0) {
+            append(" • ${monthGroup.failedCount} failed")
+        }
+    }
+
+    Card(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onToggle),
+        shape = RoundedCornerShape(14.dp),
+        colors = CardDefaults.cardColors(containerColor = SurfaceWhite),
+        border = BorderStroke(
+            width = if (isExpanded) 1.2.dp else 1.dp,
+            color = if (isExpanded) BrandBlue.copy(alpha = 0.45f) else BorderLight
+        ),
+        elevation = CardDefaults.cardElevation(defaultElevation = 0.5.dp)
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 12.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(34.dp)
+                    .clip(CircleShape)
+                    .background(if (isExpanded) BrandBlue else BrandBlueLight),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.CalendarMonth,
+                    contentDescription = null,
+                    tint = if (isExpanded) Color.White else BrandBlue,
+                    modifier = Modifier.size(18.dp)
+                )
+            }
+
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = monthGroup.label,
+                    fontSize = 14.5.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = TextPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Spacer(modifier = Modifier.height(2.dp))
+                Text(
+                    text = subtitleText,
+                    fontSize = 11.5.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = if (monthGroup.failedCount > 0) GiveRed else TextSecondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+
+            Column(horizontalAlignment = Alignment.End) {
+                Text(
+                    text = CurrencyFormatter.formatInr(monthGroup.totalAmount),
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = TextPrimary,
+                    maxLines = 1
+                )
+                Spacer(modifier = Modifier.height(2.dp))
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(50))
+                        .background(GotGreen.copy(alpha = if (isAppDark) 0.2f else 0.12f))
+                        .padding(horizontal = 7.dp, vertical = 1.dp)
+                ) {
+                    Text(
+                        text = "${monthGroup.deliveredCount}/${monthGroup.totalCount}",
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = GotGreen
+                    )
+                }
+            }
+
+            Icon(
+                imageVector = Icons.Default.ExpandMore,
+                contentDescription = if (isExpanded) "Collapse month" else "Expand month",
+                tint = if (isExpanded) BrandBlue else TextSecondary,
+                modifier = Modifier
+                    .size(20.dp)
+                    .rotate(chevronRotation)
+            )
+        }
+    }
+}
+
+@Composable
+private fun DayGroupHeaderCard(
+    dayGroup: ReminderDayGroup,
+    isExpanded: Boolean,
+    onToggle: () -> Unit
+) {
+    val chevronRotation by animateFloatAsState(
+        targetValue = if (isExpanded) 180f else 0f,
+        label = "day_chevron_rotation"
+    )
+    val logWord = if (dayGroup.logs.size == 1) "entry" else "entries"
+    val subtitleText = buildString {
+        append("${dayGroup.logs.size} $logWord • ${dayGroup.deliveredCount} delivered")
+        if (dayGroup.failedCount > 0) {
+            append(" • ${dayGroup.failedCount} failed")
+        }
+    }
+
+    val cardContainerColor = if (isExpanded) {
+        BrandBlue.copy(alpha = if (isAppDark) 0.14f else 0.06f).compositeOver(SurfaceWhite)
+    } else {
+        SurfaceWhite
+    }
+
+    Card(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onToggle),
+        shape = RoundedCornerShape(12.dp),
+        colors = CardDefaults.cardColors(containerColor = cardContainerColor),
+        border = BorderStroke(
+            width = 1.dp,
+            color = if (isExpanded) BrandBlue.copy(alpha = 0.30f) else BorderLight
+        ),
+        elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(28.dp)
+                    .clip(CircleShape)
+                    .background(if (isExpanded) BrandBlueLight else PageBackground),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.Today,
+                    contentDescription = null,
+                    tint = if (isExpanded) BrandBlue else TextSecondary,
+                    modifier = Modifier.size(15.dp)
+                )
+            }
+
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = dayGroup.label,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = TextPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Spacer(modifier = Modifier.height(1.dp))
+                Text(
+                    text = subtitleText,
+                    fontSize = 11.sp,
+                    color = if (dayGroup.failedCount > 0) GiveRed else TextSecondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+
+            Text(
+                text = CurrencyFormatter.formatInr(dayGroup.totalAmount),
+                fontSize = 12.5.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = TextPrimary,
+                maxLines = 1
+            )
+
+            Icon(
+                imageVector = Icons.Default.ExpandMore,
+                contentDescription = if (isExpanded) "Collapse day" else "Expand day",
+                tint = if (isExpanded) BrandBlue else TextSecondary,
+                modifier = Modifier
+                    .size(18.dp)
+                    .rotate(chevronRotation)
+            )
+        }
+    }
+}
+

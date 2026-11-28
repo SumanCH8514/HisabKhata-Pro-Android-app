@@ -9,6 +9,7 @@ import com.sumanonline.hisabkhata.feature.payments.notification.GooglePayNotific
 import com.sumanonline.hisabkhata.feature.payments.notification.PaymentNotificationParser
 import com.sumanonline.hisabkhata.feature.payments.notification.PhonePeNotificationParser
 import com.sumanonline.hisabkhata.feature.payments.notification.PaytmNotificationParser
+import com.sumanonline.hisabkhata.feature.payments.reconciliation.PaymentReconciliationEngine
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -17,6 +18,8 @@ import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import java.net.URLEncoder
+import java.util.Calendar
+import java.util.Locale
 
 class PaymentDetectionAndQrTest {
 
@@ -259,16 +262,48 @@ class PaymentDetectionAndQrTest {
 
     @Test
     fun testLedgerNoteFormat_MatchesUserSpecification() {
-        val rawNotification = "Received INR 1.00 in your state Bank Of India account(XX7137) from SHUKLA CHAKRABORTY."
-        val source = "BHIM UPI"
-        val fixedTimestamp = 1794845580000L // Corresponds to Nov 16 2026 09:33 PM in UTC or local
-        val dateTimeStr = "16-Nov-2026_09:33PM"
+        val cal = Calendar.getInstance(Locale.ENGLISH).apply {
+            set(2026, Calendar.NOVEMBER, 27, 8, 19, 0)
+            set(Calendar.MILLISECOND, 0)
+        }
+        val detected = DetectedPaymentInfo(
+            amount = 250.0,
+            senderName = "Bikram Jana",
+            transactionRef = "123456789012",
+            sourceApp = "BHIM UPI",
+            sourcePackage = "in.org.npci.upiapp",
+            bankName = "State Bank of India",
+            accountNumber = "XX7137",
+            upiId = "******5795@upi",
+            timestamp = cal.timeInMillis
+        )
 
-        val cleanNotification = rawNotification.trim().trimEnd('.')
-        val note = "Online Payment via $source (Note: $cleanNotification. at date and time($dateTimeStr))"
+        val note = PaymentReconciliationEngine.buildPaymentLedgerDescription(
+            amount = 250.0,
+            customerName = "Bikram Jana",
+            detected = detected,
+            finalUtr = "123456789012"
+        )
 
-        val expected = "Online Payment via BHIM UPI (Note: Received INR 1.00 in your state Bank Of India account(XX7137) from SHUKLA CHAKRABORTY. at date and time(16-Nov-2026_09:33PM))"
+        val expected = "Online Payment Received: ₹250.00 from Bikram Jana (******5795@upi) via BHIM UPI, credited to your State Bank of India account (XX7137) on 27-Nov-2026 at 08:19 AM. For further details, please check your transaction history."
         assertEquals(expected, note)
+    }
+
+    @Test
+    fun testBhimUpi_MaskedUpiIdAndSenderExtraction() {
+        val packageName = "in.org.npci.upiapp"
+        val title = "BHIM UPI"
+        val text = "Received INR 250.00 in your State Bank Of India account(XX7137) from Bikram Jana (******5795@upi)."
+
+        val result = parserOrchestrator.parse(packageName, title, text, null, System.currentTimeMillis())
+
+        assertNotNull(result)
+        assertEquals(250.0, result!!.amount, 0.001)
+        assertEquals("Bikram Jana", result.senderName)
+        assertEquals("******5795@upi", result.upiId)
+        assertEquals("State Bank of India", result.bankName)
+        assertEquals("XX7137", result.accountNumber)
+        assertEquals("BHIM UPI", result.sourceApp)
     }
 
     @Test
@@ -278,9 +313,9 @@ class PaymentDetectionAndQrTest {
         val merchantBusinessName = "SumanOnline Store"
         val merchantPhone = "+919876543210"
         val amount = 500.0
-        val currentBalance = -1500.0 // Customer owes 1500
+        val currentBalance = -1500.0
         val customerId = "cust_12345"
-        val note = "Online Payment via BHIM UPI (Ref: 123456789012 at date and time(16-Nov-2026_09:33PM))"
+        val note = "Online Payment Received: ₹500.00 from Sujan Chakrabortty via BHIM UPI, credited to your bank account (Ref: 123456789012) on 16-Nov-2026 at 09:33 PM. For further details, please check your transaction history."
 
         val formattedAmt = if (amount % 1.0 == 0.0) amount.toLong().toString() else "%.2f".format(amount)
 

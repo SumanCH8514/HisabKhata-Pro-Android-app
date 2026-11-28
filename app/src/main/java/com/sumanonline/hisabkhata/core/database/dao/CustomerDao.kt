@@ -5,6 +5,7 @@ import androidx.room.Insert
 import androidx.room.OnConflictStrategy
 import androidx.room.Query
 import androidx.room.Update
+import com.sumanonline.hisabkhata.core.common.Constants
 import com.sumanonline.hisabkhata.core.database.entity.CustomerEntity
 import kotlinx.coroutines.flow.Flow
 
@@ -32,8 +33,13 @@ interface CustomerDao {
     @Update
     suspend fun update(customer: CustomerEntity)
 
-    @Query("UPDATE customers SET balance = :newBalance, updatedAt = :updatedAt WHERE id = :customerId")
-    suspend fun updateBalance(customerId: String, newBalance: Double, updatedAt: Long = System.currentTimeMillis())
+    @Query("UPDATE customers SET balance = :newBalance, updatedAt = :updatedAt, syncStatus = :syncStatus WHERE id = :customerId")
+    suspend fun updateBalance(
+        customerId: String,
+        newBalance: Double,
+        updatedAt: Long = System.currentTimeMillis(),
+        syncStatus: String = Constants.SYNC_STATUS_PENDING
+    )
 
     @Query("UPDATE customers SET dueDate = :dueDate, updatedAt = :updatedAt WHERE id = :customerId")
     suspend fun updateDueDate(customerId: String, dueDate: String?, updatedAt: Long = System.currentTimeMillis())

@@ -1,6 +1,7 @@
 package com.sumanonline.hisabkhata.feature.customer
 
 import android.app.Activity
+import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.ImageDecoder
@@ -8,7 +9,6 @@ import android.net.Uri
 import android.os.Build
 import android.provider.ContactsContract
 import android.provider.MediaStore
-import android.util.Base64
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -51,15 +51,14 @@ import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -92,16 +91,53 @@ import com.sumanonline.hisabkhata.core.common.ImageUtils
 import com.sumanonline.hisabkhata.core.database.entity.CustomerEntity
 import com.sumanonline.hisabkhata.core.designsystem.BrandBlue
 import com.sumanonline.hisabkhata.core.designsystem.GiveRed
-import com.sumanonline.hisabkhata.core.designsystem.GotGreen
 import com.sumanonline.hisabkhata.core.designsystem.SurfaceWhite
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
-import java.io.ByteArrayOutputStream
+import kotlinx.coroutines.withContext
+import java.io.File
+import java.io.FileOutputStream
+
+private suspend fun saveUriToLocalCustomerPhotoFile(context: Context, uri: Uri): File? = withContext(Dispatchers.IO) {
+    try {
+        val bitmap = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            ImageDecoder.decodeBitmap(ImageDecoder.createSource(context.contentResolver, uri))
+        } else {
+            @Suppress("DEPRECATION")
+            MediaStore.Images.Media.getBitmap(context.contentResolver, uri)
+        }
+        val width = bitmap.width
+        val height = bitmap.height
+        val targetSize = 512
+        val scaled = if (width > targetSize || height > targetSize) {
+            val scale = targetSize.toFloat() / maxOf(width, height)
+            Bitmap.createScaledBitmap(
+                bitmap,
+                (width * scale).toInt().coerceAtLeast(1),
+                (height * scale).toInt().coerceAtLeast(1),
+                true
+            )
+        } else {
+            bitmap
+        }
+        val dir = File(context.cacheDir, "pending_customer_photos")
+        if (!dir.exists()) dir.mkdirs()
+        val outFile = File(dir, "cust_photo_${System.currentTimeMillis()}.jpg")
+        FileOutputStream(outFile).use { fos ->
+            scaled.compress(Bitmap.CompressFormat.JPEG, 85, fos)
+        }
+        outFile
+    } catch (_: Exception) {
+        null
+    }
+}
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun AddEditCustomerDialog(
     existingCustomer: CustomerEntity? = null,
     onDismiss: () -> Unit,
+    onUploadPhoto: (suspend (ByteArray, String) -> String?)? = null,
     onConfirm: (
         name: String,
         phone: String,
@@ -136,7 +172,7 @@ fun AddEditCustomerDialog(
 
     var balanceType by remember(existingCustomer) {
         mutableStateOf(
-            if (existingCustomer != null && existingCustomer.balance < 0) "get" else "give"
+            if (existingCustomer != null && existingCustomer.balance > 0) "get" else "give"
         )
     }
     var showBalanceTypeMenu by remember { mutableStateOf(false) }
@@ -146,8 +182,14 @@ fun AddEditCustomerDialog(
     }
 
     var photoUrl by remember(existingCustomer) {
-        mutableStateOf(existingCustomer?.photoURL)
+        mutableStateOf(
+            existingCustomer?.photoURL?.takeIf {
+                it.startsWith("http://", ignoreCase = true) || it.startsWith("https://", ignoreCase = true)
+            }?.takeUnless { it == com.sumanonline.hisabkhata.core.common.Constants.DEFAULT_CUSTOMER_PHOTO_URL }
+        )
     }
+    var localPhotoFile by remember(existingCustomer) { mutableStateOf<File?>(null) }
+    var isUploadingAndSaving by remember { mutableStateOf(false) }
 
     var showGstAddress by remember { mutableStateOf(!existingCustomer?.gst.isNullOrBlank()) }
     var gst by remember(existingCustomer) { mutableStateOf(existingCustomer?.gst ?: "") }
@@ -163,34 +205,16 @@ fun AddEditCustomerDialog(
         contract = ActivityResultContracts.GetContent()
     ) { uri: Uri? ->
         if (uri != null) {
-            try {
-                val bitmap = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-                    ImageDecoder.decodeBitmap(ImageDecoder.createSource(context.contentResolver, uri))
+            coroutineScope.launch {
+                val savedFile = saveUriToLocalCustomerPhotoFile(context, uri)
+                if (savedFile != null) {
+                    localPhotoFile?.delete()
+                    localPhotoFile = savedFile
+                    photoUrl = null
+                    Toast.makeText(context, "Photo saved locally. It will upload when you save.", Toast.LENGTH_SHORT).show()
                 } else {
-                    @Suppress("DEPRECATION")
-                    MediaStore.Images.Media.getBitmap(context.contentResolver, uri)
+                    Toast.makeText(context, "Could not read selected image", Toast.LENGTH_SHORT).show()
                 }
-                val width = bitmap.width
-                val height = bitmap.height
-                val targetSize = 256
-                val scaled = if (width > targetSize || height > targetSize) {
-                    val scale = targetSize.toFloat() / maxOf(width, height)
-                    Bitmap.createScaledBitmap(
-                        bitmap,
-                        (width * scale).toInt().coerceAtLeast(1),
-                        (height * scale).toInt().coerceAtLeast(1),
-                        true
-                    )
-                } else {
-                    bitmap
-                }
-                val baos = ByteArrayOutputStream()
-                scaled.compress(Bitmap.CompressFormat.JPEG, 85, baos)
-                val base64 = Base64.encodeToString(baos.toByteArray(), Base64.NO_WRAP)
-                photoUrl = "data:image/jpeg;base64,$base64"
-                Toast.makeText(context, "Photo selected", Toast.LENGTH_SHORT).show()
-            } catch (_: Exception) {
-                photoUrl = uri.toString()
             }
         }
     }
@@ -280,8 +304,18 @@ fun AddEditCustomerDialog(
                         }
                         phone = clean
                     }
-                    if (!resolvedPhoto.isNullOrBlank() && photoUrl.isNullOrBlank()) {
-                        photoUrl = resolvedPhoto
+                    if (!resolvedPhoto.isNullOrBlank() && localPhotoFile == null && photoUrl.isNullOrBlank()) {
+                        val contactPhotoStr = resolvedPhoto!!
+                        if (contactPhotoStr.startsWith("http://", ignoreCase = true) || contactPhotoStr.startsWith("https://", ignoreCase = true)) {
+                            photoUrl = contactPhotoStr
+                        } else {
+                            coroutineScope.launch {
+                                val savedContactPhoto = saveUriToLocalCustomerPhotoFile(context, Uri.parse(contactPhotoStr))
+                                if (savedContactPhoto != null) {
+                                    localPhotoFile = savedContactPhoto
+                                }
+                            }
+                        }
                     }
                     Toast.makeText(context, "Contact selected: ${name.ifBlank { phone }}", Toast.LENGTH_SHORT).show()
                 } catch (e: Exception) {
@@ -364,11 +398,14 @@ fun AddEditCustomerDialog(
 
                     IconButton(
                         onClick = {
-                            coroutineScope.launch {
-                                sheetState.hide()
-                                onDismiss()
+                            if (!isUploadingAndSaving) {
+                                coroutineScope.launch {
+                                    sheetState.hide()
+                                    onDismiss()
+                                }
                             }
                         },
+                        enabled = !isUploadingAndSaving,
                         modifier = Modifier.size(36.dp)
                     ) {
                         Icon(
@@ -408,10 +445,11 @@ fun AddEditCustomerDialog(
                             .background(Color(0xFFDCE7FE)),
                         contentAlignment = Alignment.Center
                     ) {
-                        if (!photoUrl.isNullOrBlank()) {
+                        val previewPhotoModel: Any? = localPhotoFile ?: ImageUtils.sanitizeImageSource(photoUrl)
+                        if (previewPhotoModel != null) {
                             AsyncImage(
                                 model = ImageRequest.Builder(context)
-                                    .data(ImageUtils.sanitizeImageSource(photoUrl))
+                                    .data(previewPhotoModel)
                                     .crossfade(true)
                                     .error(R.drawable.no_contact_image)
                                     .fallback(R.drawable.no_contact_image)
@@ -838,7 +876,7 @@ fun AddEditCustomerDialog(
                         DropdownMenuItem(
                             text = {
                                 Text(
-                                    "YOU GAVE (Advance)",
+                                    "YOU GAVE (Due)",
                                     fontWeight = FontWeight.Bold,
                                     color = Color(0xFF991B1B)
                                 )
@@ -851,7 +889,7 @@ fun AddEditCustomerDialog(
                         DropdownMenuItem(
                             text = {
                                 Text(
-                                    "YOU GOT (Due)",
+                                    "YOU GOT (Advance)",
                                     fontWeight = FontWeight.Bold,
                                     color = Color(0xFF166534)
                                 )
@@ -1174,30 +1212,63 @@ fun AddEditCustomerDialog(
 
             Button(
                 onClick = {
-                    if (isFormValid) {
+                    if (isFormValid && !isUploadingAndSaving) {
                         val balance = openingBalance.toDoubleOrNull() ?: 0.0
                         val formattedPhone = if (phone.isNotBlank() && !phone.startsWith("+")) {
                             "+91$phone"
                         } else {
                             phone
                         }
-                        onConfirm(
-                            name.trim(),
-                            formattedPhone.trim(),
-                            email.trim(),
-                            balance,
-                            balanceType,
-                            partyType,
-                            photoUrl,
-                            gst.trim().ifBlank { null }
-                        )
+
                         coroutineScope.launch {
+                            isUploadingAndSaving = true
+                            val pendingFile = localPhotoFile
+                            val resolvedPhotoUrl: String? = if (pendingFile != null && pendingFile.exists()) {
+                                val bytes = withContext(Dispatchers.IO) {
+                                    try {
+                                        pendingFile.readBytes()
+                                    } catch (_: Exception) {
+                                        null
+                                    }
+                                }
+                                val uploaded = if (bytes != null && onUploadPhoto != null) {
+                                    onUploadPhoto(bytes, "jpg")
+                                } else {
+                                    null
+                                }
+                                if (uploaded.isNullOrBlank()) {
+                                    isUploadingAndSaving = false
+                                    Toast.makeText(
+                                        context,
+                                        "Failed to upload profile photo. Check connection and try again.",
+                                        Toast.LENGTH_LONG
+                                    ).show()
+                                    return@launch
+                                }
+                                pendingFile.delete()
+                                localPhotoFile = null
+                                uploaded
+                            } else {
+                                ImageUtils.resolveCustomerPhotoUrlOrDefault(photoUrl)
+                            }
+
+                            onConfirm(
+                                name.trim(),
+                                formattedPhone.trim(),
+                                email.trim(),
+                                balance,
+                                balanceType,
+                                partyType,
+                                resolvedPhotoUrl,
+                                gst.trim().ifBlank { null }
+                            )
+                            isUploadingAndSaving = false
                             sheetState.hide()
                             onDismiss()
                         }
                     }
                 },
-                enabled = isFormValid,
+                enabled = isFormValid && !isUploadingAndSaving,
                 shape = RoundedCornerShape(26.dp),
                 colors = ButtonDefaults.buttonColors(
                     containerColor = BrandBlue,
@@ -1209,13 +1280,31 @@ fun AddEditCustomerDialog(
                     .fillMaxWidth()
                     .height(52.dp)
             ) {
-                Text(
-                    text = buttonLabel,
-                    fontSize = 15.sp,
-                    fontWeight = FontWeight.Bold,
-                    letterSpacing = 0.5.sp,
-                    color = Color.White
-                )
+                if (isUploadingAndSaving) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        CircularProgressIndicator(
+                            color = Color.White,
+                            strokeWidth = 2.dp,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(10.dp))
+                        Text(
+                            text = "UPLOADING & SAVING...",
+                            fontSize = 14.5.sp,
+                            fontWeight = FontWeight.Bold,
+                            letterSpacing = 0.5.sp,
+                            color = Color.White
+                        )
+                    }
+                } else {
+                    Text(
+                        text = buttonLabel,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Bold,
+                        letterSpacing = 0.5.sp,
+                        color = Color.White
+                    )
+                }
             }
 
             Spacer(modifier = Modifier.height(10.dp))
@@ -1252,6 +1341,9 @@ fun AddEditCustomerDialog(
                             .fillMaxWidth()
                             .clickable {
                                 showPhotoOptionsDialog = false
+                                pastedUrlInput = photoUrl?.takeUnless {
+                                    it == com.sumanonline.hisabkhata.core.common.Constants.DEFAULT_CUSTOMER_PHOTO_URL
+                                } ?: ""
                                 showPasteUrlDialog = true
                             }
                             .padding(vertical = 10.dp),
@@ -1262,11 +1354,13 @@ fun AddEditCustomerDialog(
                         Text("Paste Image URL", fontSize = 15.sp, fontWeight = FontWeight.Medium)
                     }
 
-                    if (!photoUrl.isNullOrBlank()) {
+                    if (localPhotoFile != null || !photoUrl.isNullOrBlank()) {
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clickable {
+                                    localPhotoFile?.delete()
+                                    localPhotoFile = null
                                     photoUrl = null
                                     showPhotoOptionsDialog = false
                                 }
@@ -1296,7 +1390,7 @@ fun AddEditCustomerDialog(
             },
             text = {
                 Column {
-                    Text("Enter direct web link to profile image:", fontSize = 13.sp, color = Color(0xFF64748B))
+                    Text("Enter direct web link to profile image (https://...):", fontSize = 13.sp, color = Color(0xFF64748B))
                     Spacer(modifier = Modifier.height(10.dp))
                     OutlinedTextField(
                         value = pastedUrlInput,
@@ -1311,10 +1405,19 @@ fun AddEditCustomerDialog(
             confirmButton = {
                 Button(
                     onClick = {
-                        if (pastedUrlInput.isNotBlank()) {
-                            photoUrl = pastedUrlInput.trim()
+                        val trimmed = pastedUrlInput.trim()
+                        if (trimmed.startsWith("http://", ignoreCase = true) || trimmed.startsWith("https://", ignoreCase = true)) {
+                            localPhotoFile?.delete()
+                            localPhotoFile = null
+                            photoUrl = trimmed
                             pastedUrlInput = ""
                             showPasteUrlDialog = false
+                        } else {
+                            Toast.makeText(
+                                context,
+                                "Please enter a valid http/https image URL",
+                                Toast.LENGTH_SHORT
+                            ).show()
                         }
                     },
                     colors = ButtonDefaults.buttonColors(containerColor = BrandBlue)

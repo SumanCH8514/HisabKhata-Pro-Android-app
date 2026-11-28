@@ -3,11 +3,16 @@ package com.sumanonline.hisabkhata.feature.navigation
 import android.net.Uri
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.navigation.NavHostController
 import androidx.navigation.NavType
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
+import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 import androidx.navigation.navDeepLink
@@ -22,6 +27,7 @@ import com.sumanonline.hisabkhata.feature.autoreminder.AutoReminderViewModel
 import com.sumanonline.hisabkhata.feature.customer.CustomerLedgerScreen
 import com.sumanonline.hisabkhata.feature.customer.CustomerListScreen
 import com.sumanonline.hisabkhata.feature.customer.CustomerViewModel
+import com.sumanonline.hisabkhata.feature.customer.PublicShareStatementScreen
 import com.sumanonline.hisabkhata.feature.payments.PaymentsScreen
 import com.sumanonline.hisabkhata.feature.payments.PaymentsViewModel
 import com.sumanonline.hisabkhata.feature.profile.AccountProfileSettingsScreen
@@ -42,23 +48,40 @@ fun AppNavigation(
     navController: NavHostController = rememberNavController(),
     authViewModel: AuthViewModel = hiltViewModel(),
     isBiometricAuthenticated: Boolean = true,
-    deepLinkFlow: StateFlow<Uri?>? = null
+    deepLinkFlow: StateFlow<Uri?>? = null,
+    onConsumeDeepLink: () -> Unit = {},
+    onExitApp: () -> Unit = {}
 ) {
+    val pendingDeepLinkUri by deepLinkFlow?.collectAsState() ?: remember { mutableStateOf<Uri?>(null) }
+    val currentBackStackEntry by navController.currentBackStackEntryAsState()
+    val currentRoute = currentBackStackEntry?.destination?.route
 
-    LaunchedEffect(deepLinkFlow) {
-        deepLinkFlow?.collect { uri ->
-            if (uri != null && authViewModel.isUserLoggedIn()) {
-                val targetRoute = resolveRouteFromUri(uri)
-                if (targetRoute != null) {
-                    navController.navigate(targetRoute) {
-                        popUpTo(Screen.Customers.route) {
-                            saveState = true
-                        }
-                        launchSingleTop = true
-                        restoreState = true
-                    }
+    LaunchedEffect(pendingDeepLinkUri, isBiometricAuthenticated, currentRoute) {
+        val uri = pendingDeepLinkUri ?: return@LaunchedEffect
+        if (!isBiometricAuthenticated) return@LaunchedEffect
+        if (currentRoute == null || currentRoute == Screen.Splash.route) return@LaunchedEffect
+
+        val target = DeepLinkParser.resolveTarget(uri)
+        if (target == null) {
+            onConsumeDeepLink()
+            return@LaunchedEffect
+        }
+
+        if (authViewModel.isUserLoggedIn()) {
+            val route = DeepLinkParser.toAuthenticatedRoute(target)
+            navController.navigate(route) {
+                popUpTo(Screen.Customers.route) {
+                    saveState = true
                 }
+                launchSingleTop = true
+                restoreState = false
             }
+            onConsumeDeepLink()
+        } else if (target is DeepLinkTarget.CustomerShare) {
+            navController.navigate(Screen.PublicShareStatement.createRoute(target.customerId)) {
+                launchSingleTop = true
+            }
+            onConsumeDeepLink()
         }
     }
 
@@ -70,14 +93,35 @@ fun AppNavigation(
             SplashScreen(
                 isBiometricAuthenticated = isBiometricAuthenticated,
                 onSplashFinished = {
-                    val deepLinkTarget = deepLinkFlow?.value?.let { resolveRouteFromUri(it) }
-                    val nextRoute = if (authViewModel.isUserLoggedIn()) {
-                        deepLinkTarget ?: Screen.Customers.route
+                    val target = deepLinkFlow?.value?.let { DeepLinkParser.resolveTarget(it) }
+                    if (authViewModel.isUserLoggedIn()) {
+                        if (target != null && target !is DeepLinkTarget.CustomersList) {
+                            val targetRoute = DeepLinkParser.toAuthenticatedRoute(target)
+                            navController.navigate(Screen.Customers.route) {
+                                popUpTo(Screen.Splash.route) { inclusive = true }
+                            }
+                            navController.navigate(targetRoute) {
+                                launchSingleTop = true
+                            }
+                            onConsumeDeepLink()
+                        } else {
+                            if (target != null) {
+                                onConsumeDeepLink()
+                            }
+                            navController.navigate(Screen.Customers.route) {
+                                popUpTo(Screen.Splash.route) { inclusive = true }
+                            }
+                        }
+                    } else if (target is DeepLinkTarget.CustomerShare) {
+                        val shareRoute = Screen.PublicShareStatement.createRoute(target.customerId)
+                        onConsumeDeepLink()
+                        navController.navigate(shareRoute) {
+                            popUpTo(Screen.Splash.route) { inclusive = true }
+                        }
                     } else {
-                        Screen.Login.route
-                    }
-                    navController.navigate(nextRoute) {
-                        popUpTo(Screen.Splash.route) { inclusive = true }
+                        navController.navigate(Screen.Login.route) {
+                            popUpTo(Screen.Splash.route) { inclusive = true }
+                        }
                     }
                 }
             )
@@ -89,10 +133,18 @@ fun AppNavigation(
                 onNavigateToRegister = { navController.navigate(Screen.Register.route) },
                 onNavigateToForgotPassword = { navController.navigate(Screen.ForgotPassword.route) },
                 onLoginSuccess = {
-                    val deepLinkTarget = deepLinkFlow?.value?.let { resolveRouteFromUri(it) }
-                    val nextRoute = deepLinkTarget ?: Screen.Customers.route
-                    navController.navigate(nextRoute) {
+                    val target = deepLinkFlow?.value?.let { DeepLinkParser.resolveTarget(it) }
+                    navController.navigate(Screen.Customers.route) {
                         popUpTo(Screen.Login.route) { inclusive = true }
+                    }
+                    if (target != null && target !is DeepLinkTarget.CustomersList) {
+                        val targetRoute = DeepLinkParser.toAuthenticatedRoute(target)
+                        navController.navigate(targetRoute) {
+                            launchSingleTop = true
+                        }
+                    }
+                    if (target != null) {
+                        onConsumeDeepLink()
                     }
                 }
             )
@@ -103,8 +155,18 @@ fun AppNavigation(
                 viewModel = authViewModel,
                 onNavigateToLogin = { navController.popBackStack() },
                 onRegisterSuccess = {
+                    val target = deepLinkFlow?.value?.let { DeepLinkParser.resolveTarget(it) }
                     navController.navigate(Screen.Customers.route) {
                         popUpTo(Screen.Register.route) { inclusive = true }
+                    }
+                    if (target != null && target !is DeepLinkTarget.CustomersList) {
+                        val targetRoute = DeepLinkParser.toAuthenticatedRoute(target)
+                        navController.navigate(targetRoute) {
+                            launchSingleTop = true
+                        }
+                    }
+                    if (target != null) {
+                        onConsumeDeepLink()
                     }
                 }
             )
@@ -137,24 +199,61 @@ fun AppNavigation(
 
         composable(
             route = Screen.CustomerLedger.route,
-            arguments = listOf(navArgument("customerId") { type = NavType.StringType }),
+            arguments = listOf(
+                navArgument("customerId") { type = NavType.StringType },
+                navArgument("isShare") {
+                    type = NavType.BoolType
+                    defaultValue = false
+                }
+            ),
             deepLinks = listOf(
+                navDeepLink { uriPattern = "https://hisabkhata.sumanonline.com/customer/share/{customerId}" },
                 navDeepLink { uriPattern = "https://hisabkhata.sumanonline.com/customer/{customerId}" },
                 navDeepLink { uriPattern = "https://hisabkhata.sumanonline.com/ledger/{customerId}" },
                 navDeepLink { uriPattern = "https://hisabkhata.sumanonline.com/transaction/{customerId}" },
+                navDeepLink { uriPattern = "https://hisabkhata.sumanonline.com/entry/{customerId}" },
+                navDeepLink { uriPattern = "hisabkhata://customer/share/{customerId}" },
                 navDeepLink { uriPattern = "hisabkhata://customer/{customerId}" },
                 navDeepLink { uriPattern = "hisabkhata://ledger/{customerId}" },
-                navDeepLink { uriPattern = "hisabkhata://transaction/{customerId}" }
+                navDeepLink { uriPattern = "hisabkhata://transaction/{customerId}" },
+                navDeepLink { uriPattern = "hisabkhata://entry/{customerId}" }
             )
         ) { backStackEntry ->
             val customerId = backStackEntry.arguments?.getString("customerId") ?: return@composable
+            val isShare = backStackEntry.arguments?.getBoolean("isShare") ?: false
             val customerViewModel: CustomerViewModel = hiltViewModel()
             CustomerLedgerScreen(
                 customerId = customerId,
                 viewModel = customerViewModel,
-                onNavigateBack = { navController.popBackStack() },
+                isShareDeepLink = isShare,
+                onNavigateBack = {
+                    if (!navController.popBackStack()) {
+                        onExitApp()
+                    }
+                },
                 onNavigateToReport = { id ->
                     navController.navigate(Screen.CustomerReport.createRoute(id))
+                }
+            )
+        }
+
+        composable(
+            route = Screen.PublicShareStatement.route,
+            arguments = listOf(navArgument("customerId") { type = NavType.StringType })
+        ) { backStackEntry ->
+            val customerId = backStackEntry.arguments?.getString("customerId") ?: return@composable
+            PublicShareStatementScreen(
+                customerId = customerId,
+                showSignInAction = !authViewModel.isUserLoggedIn(),
+                onNavigateBack = {
+                    if (!navController.popBackStack()) {
+                        onExitApp()
+                    }
+                },
+                onNavigateToLogin = {
+                    navController.navigate(Screen.Login.route) {
+                        popUpTo(Screen.PublicShareStatement.route) { inclusive = true }
+                    }
                 }
             )
         }
@@ -324,55 +423,4 @@ private fun handleBottomNavigation(navController: NavHostController, tab: Bottom
             restoreState = true
         }
     }
-}
-
-private fun resolveRouteFromUri(uri: Uri): String? {
-    val scheme = uri.scheme?.lowercase() ?: return null
-    val host = uri.host?.lowercase() ?: ""
-    val path = uri.path ?: ""
-    val segments = uri.pathSegments
-
-    if (scheme == "hisabkhata") {
-        return when {
-            host.startsWith("autoreminder") || host.startsWith("auto-reminder") -> Screen.AutoReminder.route
-            host.startsWith("payment") || host.startsWith("verify") -> Screen.Payments.route
-            host.startsWith("customer") || host.startsWith("ledger") || host.startsWith("transaction") || host.startsWith("entry") -> {
-                val customerId = segments.firstOrNull()
-                    ?: uri.getQueryParameter("customerId")
-                    ?: uri.getQueryParameter("customer_id")
-                    ?: uri.getQueryParameter("id")
-                if (!customerId.isNullOrBlank()) Screen.CustomerLedger.createRoute(customerId) else Screen.Customers.route
-            }
-            path.startsWith("/autoreminder") || path.startsWith("/auto-reminder") -> Screen.AutoReminder.route
-            path.startsWith("/payment") || path.startsWith("/verify") -> Screen.Payments.route
-            path.startsWith("/customer") || path.startsWith("/ledger") || path.startsWith("/transaction") || path.startsWith("/entry") -> {
-                val customerId = segments.getOrNull(1)
-                    ?: uri.getQueryParameter("customerId")
-                    ?: uri.getQueryParameter("customer_id")
-                    ?: uri.getQueryParameter("id")
-                if (!customerId.isNullOrBlank()) Screen.CustomerLedger.createRoute(customerId) else Screen.Customers.route
-            }
-            else -> Screen.Payments.route
-        }
-    }
-
-    if (scheme == "http" || scheme == "https") {
-        if (host.contains("hisabkhata")) {
-            if (path.startsWith("/autoreminder") || path.startsWith("/auto-reminder")) {
-                return Screen.AutoReminder.route
-            }
-            if (path.startsWith("/payment") || path.startsWith("/verify")) {
-                return Screen.Payments.route
-            }
-            if (path.startsWith("/customer") || path.startsWith("/ledger") || path.startsWith("/transaction") || path.startsWith("/entry")) {
-                val customerId = segments.getOrNull(1)
-                    ?: uri.getQueryParameter("customerId")
-                    ?: uri.getQueryParameter("customer_id")
-                    ?: uri.getQueryParameter("id")
-                return if (!customerId.isNullOrBlank()) Screen.CustomerLedger.createRoute(customerId) else Screen.Customers.route
-            }
-        }
-    }
-
-    return null
 }

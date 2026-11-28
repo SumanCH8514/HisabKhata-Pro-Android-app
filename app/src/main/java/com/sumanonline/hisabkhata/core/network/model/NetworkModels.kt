@@ -116,6 +116,12 @@ data class FirebaseUserDto(
     val twoFactorBackupCodes: List<String>? = null,
     val preferences: Map<String, kotlinx.serialization.json.JsonElement>? = null,
     val loginOtp: FirebaseLoginOtpDto? = null,
+    val reminderSettings: FirebaseReminderSettingsDto? = null,
+    val cronActive: Boolean? = null,
+    val dailySchedule: String? = null,
+    val minDue: Double? = null,
+    val statementLink: Boolean? = null,
+    val autoVerifyEmail: Boolean? = null,
     val createdAt: Long = 0L,
     val updatedAt: Long = 0L
 ) {
@@ -228,5 +234,41 @@ data class FirebasePendingPaymentDto(
     val screenshot: String? = null,
     val status: String = "pending",
     val timestamp: Long = 0L
+)
+
+@Serializable
+data class FirebaseReminderSettingsDto(
+    val isCronActive: Boolean? = null,
+    val cronActive: Boolean? = null,
+    val dailyScheduleTime: String? = null,
+    val dailySchedule: String? = null,
+    val minDueAmount: Double? = null,
+    val minDue: Double? = null,
+    val isStatementLinkEnabled: Boolean? = null,
+    val statementLink: Boolean? = null,
+    val autoEmailVerification: Boolean? = null,
+    val autoVerifyEmail: Boolean? = null,
+    val updatedAt: Long = 0L
+)
+
+@Serializable
+data class FirebaseReminderLogDto(
+    val id: String? = null,
+    val customerId: String = "",
+    val customerName: String = "",
+    val customerEmail: String = "",
+    val email: String = "",
+    val toEmail: String = "",
+    val amount: Double = 0.0,
+    val dueAmount: Double = 0.0,
+    val timestamp: Long = 0L,
+    val sentAt: Long = 0L,
+    val createdAt: Long = 0L,
+    val status: String = "Delivered",
+    val deliveryRate: Int = 100,
+    val statementUrl: String = "",
+    val actionUrl: String = "",
+    val type: String = "PAYMENT_REMINDER",
+    val errorMessage: String? = null
 )
 

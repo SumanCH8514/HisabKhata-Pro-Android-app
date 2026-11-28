@@ -27,4 +27,24 @@ object ImageUtils {
     fun isImageAvailable(raw: String?): Boolean {
         return !raw.isNullOrBlank()
     }
+
+    fun resolveCustomerPhotoUrlOrDefault(raw: String?): String {
+        val trimmed = raw?.trim()
+        if (trimmed.isNullOrBlank()) return Constants.DEFAULT_CUSTOMER_PHOTO_URL
+        if (trimmed.startsWith("http://", ignoreCase = true)) {
+            return trimmed.replaceFirst("http://", "https://", ignoreCase = true)
+        }
+        if (trimmed.startsWith("https://", ignoreCase = true)) {
+            return trimmed
+        }
+        return Constants.DEFAULT_CUSTOMER_PHOTO_URL
+    }
+
+    fun sanitizeCustomerAvatarSource(raw: String?): Any {
+        val trimmed = raw?.trim()
+        if (trimmed.isNullOrBlank() || trimmed.startsWith("content://", ignoreCase = true)) {
+            return Constants.DEFAULT_CUSTOMER_PHOTO_URL
+        }
+        return sanitizeImageSource(trimmed) ?: Constants.DEFAULT_CUSTOMER_PHOTO_URL
+    }
 }
