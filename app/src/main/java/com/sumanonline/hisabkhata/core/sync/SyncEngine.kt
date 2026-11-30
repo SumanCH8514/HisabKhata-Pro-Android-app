@@ -3,6 +3,7 @@ package com.sumanonline.hisabkhata.core.sync
 import com.sumanonline.hisabkhata.core.common.Constants
 import com.sumanonline.hisabkhata.core.common.DateUtils
 import com.sumanonline.hisabkhata.core.common.ImageUtils
+import com.sumanonline.hisabkhata.core.common.LedgerCalculator
 import com.sumanonline.hisabkhata.core.database.dao.CustomerDao
 import com.sumanonline.hisabkhata.core.database.dao.OutboxDao
 import com.sumanonline.hisabkhata.core.database.dao.PendingPaymentDao
@@ -24,6 +25,8 @@ import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
+import java.math.BigDecimal
+import java.math.RoundingMode
 import java.util.UUID
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -60,6 +63,9 @@ class SyncEngine @Inject constructor(
             val now = System.currentTimeMillis()
 
             val resolvedPhotoUrl = ImageUtils.resolveCustomerPhotoUrlOrDefault(photoURL)
+            val normalizedOpeningBalance = BigDecimal.valueOf(openingBalance)
+                .setScale(2, RoundingMode.HALF_UP)
+                .toDouble()
 
             val customer = CustomerEntity(
                 id = customerId,
@@ -67,7 +73,7 @@ class SyncEngine @Inject constructor(
                 name = name.trim(),
                 phone = phone.trim(),
                 email = email.trim(),
-                balance = openingBalance,
+                balance = 0.0,
                 type = type,
                 photoURL = resolvedPhotoUrl,
                 gst = gst?.trim(),
@@ -84,7 +90,7 @@ class SyncEngine @Inject constructor(
                 name = customer.name,
                 phone = customer.phone,
                 email = customer.email,
-                balance = customer.balance,
+                balance = 0.0,
                 type = customer.type,
                 photoURL = resolvedPhotoUrl,
                 gst = customer.gst,
@@ -104,6 +110,60 @@ class SyncEngine @Inject constructor(
             )
 
             outboxDao.insertOperation(outboxOp)
+
+            if (abs(normalizedOpeningBalance) >= 0.01) {
+                val txId = "tx_" + UUID.randomUUID().toString().replace("-", "").take(16)
+                val clientTxId = UUID.randomUUID().toString()
+                val txType = if (normalizedOpeningBalance < 0.0) {
+                    Constants.TX_TYPE_GAVE
+                } else {
+                    Constants.TX_TYPE_GOT
+                }
+                val todayDate = DateUtils.todayIso()
+                val openingTx = TransactionEntity(
+                    id = txId,
+                    clientTxId = clientTxId,
+                    userId = userId,
+                    customerId = customerId,
+                    amount = normalizedOpeningBalance,
+                    type = txType,
+                    description = "Opening Balance",
+                    date = todayDate,
+                    timestamp = now,
+                    balance = normalizedOpeningBalance,
+                    attachment = null,
+                    isOpeningBalance = true,
+                    syncStatus = Constants.SYNC_STATUS_PENDING
+                )
+                transactionDao.insertOrUpdate(openingTx)
+                recalculateLocalCustomerLedgerLocked(customerId, now, Constants.SYNC_STATUS_PENDING)
+
+                val openingTxDto = FirebaseTransactionDto(
+                    userId = userId,
+                    customerId = customerId,
+                    amount = normalizedOpeningBalance,
+                    type = txType,
+                    description = "Opening Balance",
+                    date = todayDate,
+                    timestamp = now,
+                    balance = normalizedOpeningBalance,
+                    attachment = null,
+                    attachments = emptyList(),
+                    clientTxId = clientTxId,
+                    isOpeningBalance = true
+                )
+                val openingTxOp = OutboxOperationEntity(
+                    operationId = UUID.randomUUID().toString(),
+                    operationType = Constants.OP_CREATE_TRANSACTION,
+                    entityId = txId,
+                    userId = userId,
+                    payloadJson = json.encodeToString(FirebaseTransactionDto.serializer(), openingTxDto),
+                    createdAt = now + 1L,
+                    status = Constants.SYNC_STATUS_PENDING
+                )
+                outboxDao.insertOperation(openingTxOp)
+            }
+
             customerId
         }
     }
@@ -167,6 +227,24 @@ class SyncEngine @Inject constructor(
         }
     }
 
+    private suspend fun recalculateLocalCustomerLedgerLocked(
+        customerId: String,
+        now: Long = System.currentTimeMillis(),
+        syncStatus: String = Constants.SYNC_STATUS_PENDING
+    ): Double {
+        val localTxs = transactionDao.getTransactionsByCustomer(customerId)
+        val calc = LedgerCalculator.recalculateLocal(localTxs)
+        if (calc.changedTransactions.isNotEmpty()) {
+            transactionDao.insertOrUpdateAll(calc.changedTransactions)
+        }
+        val customer = customerDao.getCustomerById(customerId)
+        if (customer != null) {
+            val resolvedUpdatedAt = maxOf(now, customer.updatedAt)
+            customerDao.updateBalance(customerId, calc.finalBalance, resolvedUpdatedAt, syncStatus)
+        }
+        return calc.finalBalance
+    }
+
     suspend fun createTransactionOffline(
         customerId: String,
         amount: Double,
@@ -184,11 +262,10 @@ class SyncEngine @Inject constructor(
             val now = System.currentTimeMillis()
             val txTimestamp = DateUtils.getResolvedTimestamp(date, timestamp ?: now)
 
-            val customer = customerDao.getCustomerById(customerId)
+            customerDao.getCustomerById(customerId)
                 ?: throw IllegalStateException("Customer not found")
 
-            val currentBalance = customer.balance
-            val newCustomerBalance = currentBalance + amount
+            val signedAmount = LedgerCalculator.signedAmount(amount, type)
 
             val allAttachments = if (attachments.isNotEmpty()) {
                 attachments
@@ -205,31 +282,34 @@ class SyncEngine @Inject constructor(
                 clientTxId = clientTxId,
                 userId = userId,
                 customerId = customerId,
-                amount = amount,
+                amount = signedAmount,
                 type = type,
                 description = description.trim(),
                 date = date,
                 timestamp = txTimestamp,
-                balance = newCustomerBalance,
+                balance = 0.0,
                 attachment = attachmentString,
+                isOpeningBalance = false,
                 syncStatus = Constants.SYNC_STATUS_PENDING
             )
 
             transactionDao.insertOrUpdate(transaction)
-            customerDao.updateBalance(customerId, newCustomerBalance, now, Constants.SYNC_STATUS_PENDING)
+            val finalBalance = recalculateLocalCustomerLedgerLocked(customerId, now, Constants.SYNC_STATUS_PENDING)
+            val recalculatedTxBalance = transactionDao.getTransactionById(txId)?.balance ?: finalBalance
 
             val dto = FirebaseTransactionDto(
                 userId = userId,
                 customerId = customerId,
-                amount = amount,
+                amount = signedAmount,
                 type = type,
                 description = description.trim(),
                 date = date,
                 timestamp = txTimestamp,
-                balance = newCustomerBalance,
+                balance = recalculatedTxBalance,
                 attachment = primaryAttachment,
                 attachments = allAttachments,
-                clientTxId = clientTxId
+                clientTxId = clientTxId,
+                isOpeningBalance = false
             )
 
             val outboxOp = OutboxOperationEntity(
@@ -250,12 +330,9 @@ class SyncEngine @Inject constructor(
     suspend fun deleteTransactionOffline(customerId: String, txId: String, amount: Double) = withContext(Dispatchers.IO) {
         localWriteMutex.withLock {
             val userId = sessionManager.getUserId()
-            val customer = customerDao.getCustomerById(customerId)
-            if (customer != null) {
-                val newBalance = customer.balance - amount
-                customerDao.updateBalance(customerId, newBalance, System.currentTimeMillis(), Constants.SYNC_STATUS_PENDING)
-            }
+            val now = System.currentTimeMillis()
             transactionDao.deleteById(txId)
+            recalculateLocalCustomerLedgerLocked(customerId, now, Constants.SYNC_STATUS_PENDING)
 
             val outboxOp = OutboxOperationEntity(
                 operationId = UUID.randomUUID().toString(),
@@ -265,7 +342,7 @@ class SyncEngine @Inject constructor(
                 payloadJson = json.encodeToString(
                     mapOf("customerId" to customerId, "txId" to txId, "amount" to amount.toString())
                 ),
-                createdAt = System.currentTimeMillis(),
+                createdAt = now,
                 status = Constants.SYNC_STATUS_PENDING
             )
 
@@ -288,13 +365,7 @@ class SyncEngine @Inject constructor(
         localWriteMutex.withLock {
             val userId = sessionManager.getUserId()
             val now = System.currentTimeMillis()
-            val customer = customerDao.getCustomerById(customerId)
-
-            val delta = newAmount - oldAmount
-            val newCustomerBalance = (customer?.balance ?: 0.0) + delta
-            if (delta != 0.0) {
-                customerDao.updateBalance(customerId, newCustomerBalance, now, Constants.SYNC_STATUS_PENDING)
-            }
+            val signedNewAmount = LedgerCalculator.signedAmount(newAmount, type)
 
             val allAttachments = if (attachments.isNotEmpty()) {
                 attachments
@@ -308,6 +379,7 @@ class SyncEngine @Inject constructor(
 
             val existing = transactionDao.getTransactionById(txId)
             val clientTxId = existing?.clientTxId ?: UUID.randomUUID().toString()
+            val isOpening = existing?.isOpeningBalance ?: false
             val baseTs = timestamp ?: existing?.timestamp ?: now
             val txTimestamp = DateUtils.getResolvedTimestamp(date, baseTs)
 
@@ -316,39 +388,43 @@ class SyncEngine @Inject constructor(
                 clientTxId = clientTxId,
                 userId = userId,
                 customerId = customerId,
-                amount = newAmount,
+                amount = signedNewAmount,
                 type = type,
                 description = description.trim(),
                 date = date,
                 timestamp = txTimestamp,
-                balance = newCustomerBalance,
+                balance = 0.0,
                 attachment = attachmentString,
+                isOpeningBalance = isOpening,
                 syncStatus = Constants.SYNC_STATUS_PENDING
             )).copy(
-                amount = newAmount,
+                amount = signedNewAmount,
                 type = type,
                 description = description.trim(),
                 date = date,
                 timestamp = txTimestamp,
-                balance = newCustomerBalance,
                 attachment = attachmentString,
+                isOpeningBalance = isOpening,
                 syncStatus = Constants.SYNC_STATUS_PENDING
             )
 
             transactionDao.insertOrUpdate(updated)
+            val finalBalance = recalculateLocalCustomerLedgerLocked(customerId, now, Constants.SYNC_STATUS_PENDING)
+            val recalculatedTxBalance = transactionDao.getTransactionById(txId)?.balance ?: finalBalance
 
             val dto = FirebaseTransactionDto(
                 userId = userId,
                 customerId = customerId,
-                amount = newAmount,
+                amount = signedNewAmount,
                 type = type,
                 description = description.trim(),
                 date = date,
                 timestamp = txTimestamp,
-                balance = newCustomerBalance,
+                balance = recalculatedTxBalance,
                 attachment = primaryAttachment,
                 attachments = allAttachments,
-                clientTxId = clientTxId
+                clientTxId = clientTxId,
+                isOpeningBalance = isOpening
             )
 
             val outboxOp = OutboxOperationEntity(
@@ -516,51 +592,33 @@ class SyncEngine @Inject constructor(
                     ExecutionResult(isSuccess = false, httpCode = res.code(), errorMessage = res.message())
                 }
             }
-            Constants.OP_CREATE_TRANSACTION -> {
+            Constants.OP_CREATE_TRANSACTION, Constants.OP_UPDATE_TRANSACTION -> {
                 val dto = json.decodeFromString(FirebaseTransactionDto.serializer(), op.payloadJson)
                 val res = firebaseApi.putTransaction(op.entityId, dto, token)
                 if (!res.isSuccessful) {
                     return ExecutionResult(isSuccess = false, httpCode = res.code(), errorMessage = res.message())
                 }
 
-                var targetBalance: Double? = null
-                var targetUpdatedAt = System.currentTimeMillis()
-
+                var hasOtherOps = false
                 localWriteMutex.withLock {
                     transactionDao.getTransactionById(op.entityId)?.let {
                         transactionDao.update(it.copy(syncStatus = Constants.SYNC_STATUS_SYNCED))
                     }
-                    val localCustomer = customerDao.getCustomerById(dto.customerId)
-                    if (localCustomer != null) {
-                        val hasOtherOps = hasOtherPendingOpsForCustomer(dto.customerId, op.operationId)
-                        targetBalance = if (hasOtherOps) dto.balance else localCustomer.balance
-                        targetUpdatedAt = maxOf(System.currentTimeMillis(), localCustomer.updatedAt)
-                    }
+                    hasOtherOps = hasOtherPendingOpsForCustomer(dto.customerId, op.operationId)
                 }
 
-                val patchBalance = targetBalance
-                if (patchBalance != null) {
-                    val patchObj = buildJsonObject {
-                        put("balance", JsonPrimitive(patchBalance))
-                        put("updatedAt", JsonPrimitive(targetUpdatedAt))
-                    }
-                    val patchRes = firebaseApi.patchCustomer(dto.customerId, patchObj, token)
-                    if (!patchRes.isSuccessful) {
+                if (!hasOtherOps) {
+                    val outcome = recalculateCustomerLedgerInCloud(
+                        customerId = dto.customerId,
+                        initialToken = token,
+                        convertLegacyOpeningBalance = false
+                    )
+                    if (!outcome.success) {
                         return ExecutionResult(
                             isSuccess = false,
-                            httpCode = patchRes.code(),
-                            errorMessage = patchRes.message()
+                            httpCode = outcome.httpCode,
+                            errorMessage = outcome.errorMessage
                         )
-                    }
-                    localWriteMutex.withLock {
-                        val hasOtherOps = hasOtherPendingOpsForCustomer(dto.customerId, op.operationId)
-                        if (!hasOtherOps) {
-                            customerDao.getCustomerById(dto.customerId)?.let { latest ->
-                                if (abs(latest.balance - patchBalance) < 0.001) {
-                                    customerDao.update(latest.copy(syncStatus = Constants.SYNC_STATUS_SYNCED))
-                                }
-                            }
-                        }
                     }
                 }
 
@@ -574,41 +632,21 @@ class SyncEngine @Inject constructor(
 
                 val customerId = extractCustomerIdFromOp(op)
                 if (!customerId.isNullOrBlank()) {
-                    var targetBalance: Double? = null
-                    var targetUpdatedAt = System.currentTimeMillis()
-
-                    localWriteMutex.withLock {
-                        val localCustomer = customerDao.getCustomerById(customerId)
-                        val hasOtherOps = hasOtherPendingOpsForCustomer(customerId, op.operationId)
-                        if (localCustomer != null && !hasOtherOps) {
-                            targetBalance = localCustomer.balance
-                            targetUpdatedAt = maxOf(System.currentTimeMillis(), localCustomer.updatedAt)
-                        }
+                    val hasOtherOps = localWriteMutex.withLock {
+                        hasOtherPendingOpsForCustomer(customerId, op.operationId)
                     }
-
-                    val patchBalance = targetBalance
-                    if (patchBalance != null) {
-                        val patchObj = buildJsonObject {
-                            put("balance", JsonPrimitive(patchBalance))
-                            put("updatedAt", JsonPrimitive(targetUpdatedAt))
-                        }
-                        val patchRes = firebaseApi.patchCustomer(customerId, patchObj, token)
-                        if (!patchRes.isSuccessful) {
+                    if (!hasOtherOps) {
+                        val outcome = recalculateCustomerLedgerInCloud(
+                            customerId = customerId,
+                            initialToken = token,
+                            convertLegacyOpeningBalance = false
+                        )
+                        if (!outcome.success) {
                             return ExecutionResult(
                                 isSuccess = false,
-                                httpCode = patchRes.code(),
-                                errorMessage = patchRes.message()
+                                httpCode = outcome.httpCode,
+                                errorMessage = outcome.errorMessage
                             )
-                        }
-                        localWriteMutex.withLock {
-                            val hasOtherOps = hasOtherPendingOpsForCustomer(customerId, op.operationId)
-                            if (!hasOtherOps) {
-                                customerDao.getCustomerById(customerId)?.let { latest ->
-                                    if (abs(latest.balance - patchBalance) < 0.001) {
-                                        customerDao.update(latest.copy(syncStatus = Constants.SYNC_STATUS_SYNCED))
-                                    }
-                                }
-                            }
                         }
                     }
                 }
@@ -760,6 +798,7 @@ class SyncEngine @Inject constructor(
                         timestamp = resolvedTs,
                         balance = dto.balance,
                         attachment = resolvedAttachment,
+                        isOpeningBalance = dto.isOpeningBalance ?: false,
                         syncStatus = Constants.SYNC_STATUS_SYNCED
                     )
                 }
@@ -935,6 +974,7 @@ class SyncEngine @Inject constructor(
                                 timestamp = resolvedTs,
                                 balance = txDto.balance,
                                 attachment = resolvedAttachment,
+                                isOpeningBalance = txDto.isOpeningBalance ?: false,
                                 syncStatus = Constants.SYNC_STATUS_SYNCED
                             )
                         }
@@ -963,6 +1003,307 @@ class SyncEngine @Inject constructor(
         }
     }
 
+    private data class CloudRecalcOutcome(
+        val success: Boolean,
+        val repaired: Boolean = false,
+        val finalBalance: Double = 0.0,
+        val httpCode: Int = 200,
+        val errorMessage: String? = null,
+        val activeToken: String? = null
+    )
+
+    private suspend fun recalculateCustomerLedgerInCloud(
+        customerId: String,
+        initialToken: String?,
+        convertLegacyOpeningBalance: Boolean
+    ): CloudRecalcOutcome {
+        val userId = sessionManager.getUserId()
+        if (userId.isBlank()) {
+            return CloudRecalcOutcome(success = false, httpCode = 401, errorMessage = "Not authenticated")
+        }
+
+        var activeToken = initialToken?.takeIf { it.isNotBlank() } ?: sessionManager.getIdToken()
+        if (activeToken.isBlank()) {
+            activeToken = refreshToken() ?: return CloudRecalcOutcome(
+                success = false,
+                httpCode = 401,
+                errorMessage = "Session expired"
+            )
+        }
+
+        var customerRes = firebaseApi.getCustomerById(customerId, activeToken)
+        if (customerRes.code() == 401) {
+            val fresh = refreshToken()
+            if (!fresh.isNullOrBlank()) {
+                activeToken = fresh
+                customerRes = firebaseApi.getCustomerById(customerId, activeToken)
+            }
+        }
+        if (!customerRes.isSuccessful || customerRes.body() == null) {
+            return CloudRecalcOutcome(
+                success = false,
+                httpCode = customerRes.code(),
+                errorMessage = customerRes.message(),
+                activeToken = activeToken
+            )
+        }
+        val cloudCustomer = customerRes.body()!!
+        if (cloudCustomer.userId != userId) {
+            return CloudRecalcOutcome(
+                success = false,
+                httpCode = 403,
+                errorMessage = "Customer does not belong to current user",
+                activeToken = activeToken
+            )
+        }
+
+        var txRes = firebaseApi.getTransactionsByCustomer(equalTo = "\"$customerId\"", auth = activeToken)
+        if (txRes.code() == 401) {
+            val fresh = refreshToken()
+            if (!fresh.isNullOrBlank()) {
+                activeToken = fresh
+                txRes = firebaseApi.getTransactionsByCustomer(equalTo = "\"$customerId\"", auth = activeToken)
+            }
+        }
+        if (!txRes.isSuccessful) {
+            return CloudRecalcOutcome(
+                success = false,
+                httpCode = txRes.code(),
+                errorMessage = txRes.message(),
+                activeToken = activeToken
+            )
+        }
+
+        val rawMap = txRes.body().orEmpty()
+            .filter { it.value.userId == userId || it.value.userId.isBlank() }
+
+        val entries = rawMap.map { (id, dto) ->
+            LedgerCalculator.CloudTransactionEntry(id = id, dto = dto)
+        }.toMutableList()
+
+        val now = System.currentTimeMillis()
+        var createdLegacyOpening = false
+        if (convertLegacyOpeningBalance && entries.isEmpty() && abs(cloudCustomer.balance) >= 0.01) {
+            val openingAmt = LedgerCalculator.normalizeAmount(cloudCustomer.balance)
+            val openingType = if (openingAmt < 0.0) Constants.TX_TYPE_GAVE else Constants.TX_TYPE_GOT
+            val openingTs = if (cloudCustomer.createdAt > 0L) cloudCustomer.createdAt else now
+            val openingDate = DateUtils.formatIsoDate(java.util.Date(openingTs))
+            val openingTxId = "tx_" + UUID.randomUUID().toString().replace("-", "").take(16)
+            val openingDto = FirebaseTransactionDto(
+                userId = userId,
+                customerId = customerId,
+                amount = openingAmt,
+                type = openingType,
+                description = "Opening Balance",
+                date = openingDate,
+                timestamp = openingTs,
+                balance = openingAmt,
+                attachment = null,
+                attachments = emptyList(),
+                clientTxId = UUID.randomUUID().toString(),
+                isOpeningBalance = true
+            )
+            var putOpeningRes = firebaseApi.putTransaction(openingTxId, openingDto, activeToken)
+            if (putOpeningRes.code() == 401) {
+                val fresh = refreshToken()
+                if (!fresh.isNullOrBlank()) {
+                    activeToken = fresh
+                    putOpeningRes = firebaseApi.putTransaction(openingTxId, openingDto, activeToken)
+                }
+            }
+            if (!putOpeningRes.isSuccessful) {
+                return CloudRecalcOutcome(
+                    success = false,
+                    httpCode = putOpeningRes.code(),
+                    errorMessage = putOpeningRes.message(),
+                    activeToken = activeToken
+                )
+            }
+            entries.add(LedgerCalculator.CloudTransactionEntry(id = openingTxId, dto = openingDto))
+            createdLegacyOpening = true
+        }
+
+        val calc = LedgerCalculator.recalculateCloud(entries)
+        val originalById = entries.associate { it.id to it.dto }
+        val customerNeedsUpdate = abs(cloudCustomer.balance - calc.finalBalance) >= 0.005
+        val needsRemotePatch = createdLegacyOpening || calc.changedEntries.isNotEmpty() || customerNeedsUpdate
+
+        val resolvedUpdatedAt = maxOf(now, cloudCustomer.updatedAt)
+
+        if (needsRemotePatch) {
+            val multiPathUpdates = buildJsonObject {
+                for (changed in calc.changedEntries) {
+                    put("transactions/${changed.id}/balance", JsonPrimitive(changed.dto.balance))
+                    val orig = originalById[changed.id]
+                    if (orig != null && abs(orig.amount - changed.dto.amount) >= 0.005) {
+                        put("transactions/${changed.id}/amount", JsonPrimitive(changed.dto.amount))
+                    }
+                }
+                put("customers/$customerId/balance", JsonPrimitive(calc.finalBalance))
+                put("customers/$customerId/updatedAt", JsonPrimitive(resolvedUpdatedAt))
+            }
+
+            var patchRes = firebaseApi.patchMultiPath(multiPathUpdates, activeToken)
+            if (patchRes.code() == 401) {
+                val fresh = refreshToken()
+                if (!fresh.isNullOrBlank()) {
+                    activeToken = fresh
+                    patchRes = firebaseApi.patchMultiPath(multiPathUpdates, activeToken)
+                }
+            }
+            if (!patchRes.isSuccessful) {
+                return CloudRecalcOutcome(
+                    success = false,
+                    httpCode = patchRes.code(),
+                    errorMessage = patchRes.message(),
+                    activeToken = activeToken
+                )
+            }
+        }
+
+        localWriteMutex.withLock {
+            val hasPending = hasOtherPendingOpsForCustomer(customerId, excludingOpId = "")
+            if (!hasPending) {
+                val localExisting = transactionDao.getTransactionsByCustomer(customerId).associateBy { it.id }
+                val syncedEntities = calc.updatedEntries.map { entry ->
+                    val dto = entry.dto
+                    val resolvedTs = DateUtils.getResolvedTimestamp(dto.date, dto.timestamp)
+                    val listFromAttachments = dto.attachments.map { it.trim() }.filter { it.isNotBlank() }
+                    val listFromAttachment = dto.attachment?.split(",")?.map { it.trim() }?.filter { it.isNotBlank() } ?: emptyList()
+                    val combinedList = if (listFromAttachments.size >= listFromAttachment.size) {
+                        listFromAttachments
+                    } else {
+                        listFromAttachment
+                    }
+                    val resolvedAttachment = if (combinedList.isNotEmpty()) combinedList.joinToString(",") else null
+                    val existingEntity = localExisting[entry.id]
+                    TransactionEntity(
+                        id = entry.id,
+                        clientTxId = dto.clientTxId ?: existingEntity?.clientTxId ?: entry.id,
+                        userId = dto.userId.ifBlank { userId },
+                        customerId = dto.customerId.ifBlank { customerId },
+                        amount = dto.amount,
+                        type = dto.type,
+                        description = dto.description,
+                        date = dto.date,
+                        timestamp = resolvedTs,
+                        balance = dto.balance,
+                        attachment = resolvedAttachment ?: existingEntity?.attachment,
+                        isOpeningBalance = dto.isOpeningBalance ?: existingEntity?.isOpeningBalance ?: false,
+                        syncStatus = Constants.SYNC_STATUS_SYNCED
+                    )
+                }
+                val cloudIds = syncedEntities.map { it.id }.toSet()
+                for ((localId, _) in localExisting) {
+                    if (localId !in cloudIds) {
+                        transactionDao.deleteById(localId)
+                    }
+                }
+                if (syncedEntities.isNotEmpty()) {
+                    transactionDao.insertOrUpdateAll(syncedEntities)
+                }
+
+                val localCust = customerDao.getCustomerById(customerId)
+                val resolvedPhoto = ImageUtils.resolveCustomerPhotoUrlOrDefault(cloudCustomer.photoURL)
+                if (localCust != null) {
+                    customerDao.update(
+                        localCust.copy(
+                            balance = calc.finalBalance,
+                            updatedAt = if (needsRemotePatch) resolvedUpdatedAt else maxOf(localCust.updatedAt, cloudCustomer.updatedAt),
+                            photoURL = resolvedPhoto,
+                            syncStatus = Constants.SYNC_STATUS_SYNCED
+                        )
+                    )
+                } else {
+                    customerDao.insertOrUpdate(
+                        CustomerEntity(
+                            id = customerId,
+                            userId = cloudCustomer.userId,
+                            name = cloudCustomer.name,
+                            phone = cloudCustomer.phone,
+                            email = cloudCustomer.email,
+                            balance = calc.finalBalance,
+                            type = cloudCustomer.type,
+                            photoURL = resolvedPhoto,
+                            gst = cloudCustomer.gst,
+                            dueDate = cloudCustomer.dueDate,
+                            createdAt = cloudCustomer.createdAt,
+                            updatedAt = if (needsRemotePatch) resolvedUpdatedAt else cloudCustomer.updatedAt,
+                            syncStatus = Constants.SYNC_STATUS_SYNCED
+                        )
+                    )
+                }
+            }
+        }
+
+        return CloudRecalcOutcome(
+            success = true,
+            repaired = needsRemotePatch,
+            finalBalance = calc.finalBalance,
+            activeToken = activeToken
+        )
+    }
+
+    suspend fun recalculateCustomerLedger(customerId: String): Result<Double> = withContext(Dispatchers.IO) {
+        try {
+            synchronize()
+            syncMutex.withLock {
+                val token = sessionManager.getIdToken().takeIf { it.isNotBlank() }
+                val outcome = recalculateCustomerLedgerInCloud(
+                    customerId = customerId,
+                    initialToken = token,
+                    convertLegacyOpeningBalance = true
+                )
+                if (outcome.success) {
+                    Result.success(outcome.finalBalance)
+                } else {
+                    Result.failure(IllegalStateException(outcome.errorMessage ?: "Failed to recalculate ledger (HTTP ${outcome.httpCode})"))
+                }
+            }
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    suspend fun recalculateAllCustomerLedgers(): Result<Pair<Int, Int>> = withContext(Dispatchers.IO) {
+        try {
+            synchronize()
+            syncMutex.withLock {
+                val userId = sessionManager.getUserId()
+                if (userId.isBlank()) {
+                    return@withContext Result.failure(IllegalStateException("Not authenticated"))
+                }
+                var activeToken = sessionManager.getIdToken().takeIf { it.isNotBlank() } ?: refreshToken()
+                if (activeToken.isNullOrBlank()) {
+                    return@withContext Result.failure(IllegalStateException("Session expired. Please sign in again."))
+                }
+
+                val customers = customerDao.getCustomersByUser(userId)
+                var checked = 0
+                var repaired = 0
+                for (customer in customers) {
+                    val outcome = recalculateCustomerLedgerInCloud(
+                        customerId = customer.id,
+                        initialToken = activeToken,
+                        convertLegacyOpeningBalance = true
+                    )
+                    if (outcome.activeToken != null) {
+                        activeToken = outcome.activeToken
+                    }
+                    if (outcome.success) {
+                        checked++
+                        if (outcome.repaired) {
+                            repaired++
+                        }
+                    }
+                }
+                Result.success(checked to repaired)
+            }
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
     suspend fun reconcileMismatchedCustomerBalances(): Int = withContext(Dispatchers.IO) {
         syncMutex.withLock {
             val token = sessionManager.getIdToken().takeIf { it.isNotBlank() }
@@ -974,9 +1315,7 @@ class SyncEngine @Inject constructor(
         val userId = sessionManager.getUserId()
         if (userId.isBlank()) return 0
 
-        data class PendingCustomerPatch(val customerId: String, val targetBalance: Double, val updatedAt: Long)
-
-        val patchesNeeded = mutableListOf<PendingCustomerPatch>()
+        val customerIdsToRepair = mutableListOf<String>()
 
         localWriteMutex.withLock {
             val dirtyState = getDirtySyncState(userId)
@@ -994,115 +1333,50 @@ class SyncEngine @Inject constructor(
                     .filter { it.id !in dirtyState.deletedTransactionIds }
                 if (rawTxs.isEmpty()) continue
 
-                val sortedTxs = rawTxs.sortedWith(
-                    compareBy<TransactionEntity> {
-                        DateUtils.getResolvedTimestamp(it.date, it.timestamp)
-                    }.thenBy { it.id }
-                )
-
-                val latestTx = sortedTxs.last()
-                if (abs(latestTx.balance - customer.balance) < 0.01) {
-                    continue
-                }
-
-                val missedLatestOnly = abs((customer.balance + latestTx.amount) - latestTx.balance) < 0.01
-
-                var runningFromZero = 0.0
-                var fullChainConsistentFromZero = true
-                for (tx in sortedTxs) {
-                    runningFromZero += tx.amount
-                    if (abs(runningFromZero - tx.balance) >= 0.01) {
-                        fullChainConsistentFromZero = false
-                        break
+                val calc = LedgerCalculator.recalculateLocal(rawTxs)
+                val customerMismatch = abs(customer.balance - calc.finalBalance) >= 0.01
+                if (calc.changedTransactions.isNotEmpty() || customerMismatch) {
+                    if (calc.changedTransactions.isNotEmpty()) {
+                        transactionDao.insertOrUpdateAll(calc.changedTransactions)
                     }
-                }
-
-                if (missedLatestOnly || fullChainConsistentFromZero) {
-                    val now = maxOf(System.currentTimeMillis(), customer.updatedAt)
-                    customerDao.update(
-                        customer.copy(
-                            balance = latestTx.balance,
-                            updatedAt = now,
-                            syncStatus = Constants.SYNC_STATUS_PENDING
+                    if (customerMismatch) {
+                        val now = maxOf(System.currentTimeMillis(), customer.updatedAt)
+                        customerDao.update(
+                            customer.copy(
+                                balance = calc.finalBalance,
+                                updatedAt = now
+                            )
                         )
-                    )
-                    patchesNeeded.add(
-                        PendingCustomerPatch(
-                            customerId = customer.id,
-                            targetBalance = latestTx.balance,
-                            updatedAt = now
-                        )
-                    )
+                    }
+                    customerIdsToRepair.add(customer.id)
                 }
             }
         }
 
-        if (patchesNeeded.isEmpty()) return 0
+        if (customerIdsToRepair.isEmpty()) return 0
 
         var activeToken = token
-        for (patch in patchesNeeded) {
-            var patchedOnCloud = false
-            if (!activeToken.isNullOrBlank()) {
+        var repairedCount = 0
+        if (!activeToken.isNullOrBlank()) {
+            for (customerId in customerIdsToRepair) {
                 try {
-                    val patchObj = buildJsonObject {
-                        put("balance", JsonPrimitive(patch.targetBalance))
-                        put("updatedAt", JsonPrimitive(patch.updatedAt))
+                    val outcome = recalculateCustomerLedgerInCloud(
+                        customerId = customerId,
+                        initialToken = activeToken,
+                        convertLegacyOpeningBalance = false
+                    )
+                    if (outcome.activeToken != null) {
+                        activeToken = outcome.activeToken
                     }
-                    var res = firebaseApi.patchCustomer(patch.customerId, patchObj, activeToken)
-                    if (res.code() == 401) {
-                        val fresh = refreshToken()
-                        if (!fresh.isNullOrBlank()) {
-                            activeToken = fresh
-                            res = firebaseApi.patchCustomer(patch.customerId, patchObj, activeToken)
-                        }
+                    if (outcome.success) {
+                        repairedCount++
                     }
-                    patchedOnCloud = res.isSuccessful
                 } catch (_: Exception) {
-                    patchedOnCloud = false
-                }
-            }
-
-            localWriteMutex.withLock {
-                val latestLocal = customerDao.getCustomerById(patch.customerId) ?: return@withLock
-                if (abs(latestLocal.balance - patch.targetBalance) < 0.001) {
-                    if (patchedOnCloud) {
-                        customerDao.update(latestLocal.copy(syncStatus = Constants.SYNC_STATUS_SYNCED))
-                    } else {
-                        val alreadyQueued = outboxDao.getAllUnsyncedOperations().any {
-                            it.operationType == Constants.OP_UPDATE_CUSTOMER && it.entityId == patch.customerId
-                        }
-                        if (!alreadyQueued) {
-                            val dto = FirebaseCustomerDto(
-                                userId = latestLocal.userId,
-                                name = latestLocal.name,
-                                phone = latestLocal.phone,
-                                email = latestLocal.email,
-                                balance = latestLocal.balance,
-                                type = latestLocal.type,
-                                photoURL = ImageUtils.resolveCustomerPhotoUrlOrDefault(latestLocal.photoURL),
-                                gst = latestLocal.gst,
-                                dueDate = latestLocal.dueDate,
-                                createdAt = latestLocal.createdAt,
-                                updatedAt = latestLocal.updatedAt
-                            )
-                            outboxDao.insertOperation(
-                                OutboxOperationEntity(
-                                    operationId = UUID.randomUUID().toString(),
-                                    operationType = Constants.OP_UPDATE_CUSTOMER,
-                                    entityId = latestLocal.id,
-                                    userId = latestLocal.userId,
-                                    payloadJson = json.encodeToString(FirebaseCustomerDto.serializer(), dto),
-                                    createdAt = System.currentTimeMillis(),
-                                    status = Constants.SYNC_STATUS_PENDING
-                                )
-                            )
-                        }
-                    }
                 }
             }
         }
 
-        return patchesNeeded.size
+        return if (repairedCount > 0) repairedCount else customerIdsToRepair.size
     }
 
     suspend fun repairMismatchedTransactionDates() = withContext(Dispatchers.IO) {

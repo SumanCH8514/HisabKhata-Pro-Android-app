@@ -863,6 +863,13 @@ fun CustomerLedgerScreen(
             onImportLedger = {
                 Toast.makeText(context, "Import ledger functionality coming soon", Toast.LENGTH_SHORT).show()
             },
+            onRecalculateLedger = {
+                showPartyProfileSheet = false
+                Toast.makeText(context, "Recalculating & syncing ledger…", Toast.LENGTH_SHORT).show()
+                viewModel.recalculateCustomerLedger(customer.id) { _, msg ->
+                    Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
+                }
+            },
             onDeleteParty = {
                 showPartyProfileSheet = false
                 showDeleteConfirm = true

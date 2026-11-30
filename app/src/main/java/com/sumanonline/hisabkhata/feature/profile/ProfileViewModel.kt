@@ -13,6 +13,7 @@ import com.sumanonline.hisabkhata.core.network.model.FirebasePasswordResetReques
 import com.sumanonline.hisabkhata.core.network.model.FirebaseUserDto
 import com.sumanonline.hisabkhata.core.security.SecureSessionManager
 import com.sumanonline.hisabkhata.core.security.UserSession
+import com.sumanonline.hisabkhata.core.sync.SyncEngine
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -26,7 +27,8 @@ class ProfileViewModel @Inject constructor(
     private val sessionManager: SecureSessionManager,
     val preferencesManager: AppPreferencesManager,
     private val customerDao: CustomerDao,
-    private val transactionDao: TransactionDao
+    private val transactionDao: TransactionDao,
+    private val syncEngine: SyncEngine
 ) : ViewModel() {
 
     val session: StateFlow<UserSession> = sessionManager.sessionState
@@ -289,6 +291,22 @@ class ProfileViewModel @Inject constructor(
                 onResult(true, "Ledger CSV exported (${kb} KB)")
             }.onFailure { err ->
                 onResult(false, err.localizedMessage ?: "Failed to export ledger data")
+            }
+        }
+    }
+
+    fun recalculateAllLedgers(onResult: (Boolean, String) -> Unit) {
+        viewModelScope.launch {
+            val res = syncEngine.recalculateAllCustomerLedgers()
+            res.onSuccess { (checked, repaired) ->
+                val msg = if (repaired > 0) {
+                    "Recalculated $checked ledgers ($repaired repaired & synced)"
+                } else {
+                    "All $checked ledgers are already in sync"
+                }
+                onResult(true, msg)
+            }.onFailure { err ->
+                onResult(false, err.localizedMessage ?: "Failed to recalculate ledgers")
             }
         }
     }

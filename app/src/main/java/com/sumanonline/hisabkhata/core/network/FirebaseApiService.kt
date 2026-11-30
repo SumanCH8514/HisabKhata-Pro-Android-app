@@ -60,6 +60,12 @@ interface FirebaseApiService {
         @Field("refresh_token") refreshToken: String
     ): Response<FirebaseTokenRefreshResponse>
 
+    @PATCH(".json")
+    suspend fun patchMultiPath(
+        @Body updates: kotlinx.serialization.json.JsonObject,
+        @Query("auth") auth: String
+    ): Response<Unit>
+
     @GET("customers.json")
     suspend fun getCustomersByUser(
         @Query("orderBy") orderBy: String = "\"userId\"",

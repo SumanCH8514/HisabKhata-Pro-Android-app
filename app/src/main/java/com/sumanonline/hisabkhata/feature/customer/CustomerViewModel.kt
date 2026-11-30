@@ -261,6 +261,25 @@ class CustomerViewModel @Inject constructor(
         }
     }
 
+    fun recalculateCustomerLedger(customerId: String, onComplete: (success: Boolean, message: String) -> Unit) {
+        viewModelScope.launch {
+            _isSyncing.value = true
+            val res = syncEngine.recalculateCustomerLedger(customerId)
+            _isSyncing.value = false
+            res.onSuccess { newBal ->
+                val formatted = com.sumanonline.hisabkhata.core.common.CurrencyFormatter.formatInr(kotlin.math.abs(newBal))
+                val suffix = when {
+                    newBal < 0.0 -> " Dr"
+                    newBal > 0.0 -> " Cr"
+                    else -> ""
+                }
+                onComplete(true, "Ledger recalculated & synced. Net balance: $formatted$suffix")
+            }.onFailure { err ->
+                onComplete(false, err.localizedMessage ?: "Failed to recalculate ledger")
+            }
+        }
+    }
+
     fun addCustomer(
         name: String,
         phone: String,

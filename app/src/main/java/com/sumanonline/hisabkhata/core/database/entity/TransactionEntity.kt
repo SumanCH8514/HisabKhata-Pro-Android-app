@@ -27,6 +27,7 @@ data class TransactionEntity(
     val timestamp: Long = System.currentTimeMillis(),
     val balance: Double = 0.0,
     val attachment: String? = null,
+    val isOpeningBalance: Boolean = false,
     val syncStatus: String = Constants.SYNC_STATUS_SYNCED
 )
 

@@ -2,6 +2,8 @@ package com.sumanonline.hisabkhata.core.di
 
 import android.content.Context
 import androidx.room.Room
+import androidx.room.migration.Migration
+import androidx.sqlite.db.SupportSQLiteDatabase
 import com.sumanonline.hisabkhata.core.database.HisabKhataDatabase
 import com.sumanonline.hisabkhata.core.database.dao.CustomerDao
 import com.sumanonline.hisabkhata.core.database.dao.OutboxDao
@@ -18,6 +20,12 @@ import javax.inject.Singleton
 @InstallIn(SingletonComponent::class)
 object DatabaseModule {
 
+    private val MIGRATION_1_2 = object : Migration(1, 2) {
+        override fun migrate(db: SupportSQLiteDatabase) {
+            db.execSQL("ALTER TABLE transactions ADD COLUMN isOpeningBalance INTEGER NOT NULL DEFAULT 0")
+        }
+    }
+
     @Provides
     @Singleton
     fun provideDatabase(@ApplicationContext context: Context): HisabKhataDatabase {
@@ -25,7 +33,9 @@ object DatabaseModule {
             context,
             HisabKhataDatabase::class.java,
             "hisabkhata_local_db"
-        ).fallbackToDestructiveMigration().build()
+        ).addMigrations(MIGRATION_1_2)
+            .fallbackToDestructiveMigration()
+            .build()
     }
 
     @Provides

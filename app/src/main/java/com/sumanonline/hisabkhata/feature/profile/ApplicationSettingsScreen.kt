@@ -109,6 +109,7 @@ fun ApplicationSettingsScreen(
     var showTwoFactorDialog by remember { mutableStateOf(false) }
     var showClearCacheDialog by remember { mutableStateOf(false) }
     var isExporting by remember { mutableStateOf(false) }
+    var isRecalculatingLedgers by remember { mutableStateOf(false) }
     var cacheSizeBytes by remember { mutableStateOf(getAppCacheBytes(context)) }
 
     LaunchedEffect(Unit) {
@@ -285,6 +286,26 @@ fun ApplicationSettingsScreen(
                 onClick = {
                     SyncWorker.enqueueOneTimeSync(context)
                     Toast.makeText(context, "Sync triggered successfully", Toast.LENGTH_SHORT).show()
+                }
+            )
+
+            SettingsDivider()
+
+            SettingExportRow(
+                icon = Icons.Outlined.Sync,
+                title = "Recalculate & Sync All Ledgers",
+                subtitle = "Repair drifted running balances and net party balances in RTDB",
+                buttonText = "Repair",
+                isLoading = isRecalculatingLedgers,
+                onDownloadClick = {
+                    if (!isRecalculatingLedgers) {
+                        isRecalculatingLedgers = true
+                        Toast.makeText(context, "Recalculating all customer ledgers…", Toast.LENGTH_SHORT).show()
+                        profileViewModel.recalculateAllLedgers { _, msg ->
+                            isRecalculatingLedgers = false
+                            Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
+                        }
+                    }
                 }
             )
 

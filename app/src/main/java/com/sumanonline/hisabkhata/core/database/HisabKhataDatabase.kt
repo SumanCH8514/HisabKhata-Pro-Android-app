@@ -18,7 +18,7 @@ import com.sumanonline.hisabkhata.core.database.entity.TransactionEntity
         OutboxOperationEntity::class,
         PendingPaymentEntity::class
     ],
-    version = 1,
+    version = 2,
     exportSchema = false
 )
 abstract class HisabKhataDatabase : RoomDatabase() {

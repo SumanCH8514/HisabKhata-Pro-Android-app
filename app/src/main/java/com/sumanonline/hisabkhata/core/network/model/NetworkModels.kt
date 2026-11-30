@@ -81,7 +81,8 @@ data class FirebaseTransactionDto(
     val balance: Double = 0.0,
     val attachment: String? = null,
     val attachments: List<String> = emptyList(),
-    val clientTxId: String? = null
+    val clientTxId: String? = null,
+    val isOpeningBalance: Boolean? = null
 )
 
 @Serializable
